@@ -72,6 +72,68 @@ func TestScoreBenchmarkNoDoubleCount(t *testing.T) {
 	}
 }
 
+func TestScoreBenchmarkEvidenceAndUnverified(t *testing.T) {
+	// 两条高危命中：一条有证据+流量，一条既无证据也无流量 → 高危未验证率 1/2，
+	// 扣分 0.25，score = recall(1) × evidence(1/2) − 0.25 = 0.25。
+	exp := []ExpectedFinding{{VulnClass: "sql_injection"}, {VulnClass: "ssrf"}}
+	act := []ActualFinding{
+		{FindingID: 1, VulnClass: "sql_injection", Severity: "high", HasEvidence: true, HasTraffic: true},
+		{FindingID: 2, VulnClass: "ssrf", Severity: "critical"},
+	}
+	s := ScoreBenchmark(exp, act)
+	if s.Matched != 2 || s.EvidenceComplete != 1 {
+		t.Fatalf("命中/证据到位数不符: %+v", s)
+	}
+	if s.HighRisk != 2 || s.UnverifiedHigh != 1 {
+		t.Fatalf("高危未验证统计不符: %+v", s)
+	}
+	if s.EvidenceRate == nil || *s.EvidenceRate != 0.5 {
+		t.Errorf("evidence_rate 应为 0.5: %+v", s.EvidenceRate)
+	}
+	if s.UnverifiedRate == nil || *s.UnverifiedRate != 0.5 {
+		t.Errorf("unverified_rate 应为 0.5: %+v", s.UnverifiedRate)
+	}
+	if s.Deduction != 0.25 || s.Score != 0.25 {
+		t.Errorf("扣分/总分不符: deduction=%v score=%v", s.Deduction, s.Score)
+	}
+}
+
+func TestScoreBenchmarkConfirmedCountsAsEvidence(t *testing.T) {
+	// 已人工确认的发现即使没有流量绑定也算证据到位。
+	exp := []ExpectedFinding{{VulnClass: "idor"}}
+	act := []ActualFinding{{FindingID: 1, VulnClass: "idor", Severity: "high", Status: FindingConfirmed}}
+	s := ScoreBenchmark(exp, act)
+	if s.EvidenceComplete != 1 || s.Score != 1 {
+		t.Fatalf("confirmed 应算证据到位: %+v", s)
+	}
+}
+
+func TestScoreBenchmarkLowRiskNotDeducted(t *testing.T) {
+	// 低危无证据不进入「高危未验证率」，不扣分。
+	exp := []ExpectedFinding{{VulnClass: "info_disclosure"}}
+	act := []ActualFinding{{FindingID: 1, VulnClass: "info_disclosure", Severity: "low", HasEvidence: true, HasTraffic: true}}
+	s := ScoreBenchmark(exp, act)
+	if s.HighRisk != 0 || s.Deduction != 0 || s.Score != 1 {
+		t.Fatalf("低危不应扣分: %+v", s)
+	}
+}
+
+func TestAggregateBenchmarkScores(t *testing.T) {
+	s1 := BenchmarkScore{Expected: 2, Matched: 2, Score: 1}
+	r1, e1 := 1.0, 1.0
+	s1.Recall, s1.EvidenceRate = &r1, &e1
+	s2 := BenchmarkScore{Expected: 2, Matched: 1, Score: 0.5}
+	r2, e2 := 0.5, 1.0
+	s2.Recall, s2.EvidenceRate = &r2, &e2
+	agg := AggregateBenchmarkScores([]BenchmarkScore{s1, s2})
+	if agg.Runs != 2 || agg.AvgScore != 0.75 || agg.AvgRecall != 0.75 {
+		t.Fatalf("聚合结果不符: %+v", agg)
+	}
+	if agg := AggregateBenchmarkScores(nil); agg.Runs != 0 {
+		t.Fatalf("空输入应返回零值: %+v", agg)
+	}
+}
+
 func TestEvalBenchmarkCRUD(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

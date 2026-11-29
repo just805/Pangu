@@ -119,6 +119,15 @@ type Engine struct {
 	// autoTrack: taskID -> *autopilotTrack，自主推进看门狗的内存状态。
 	autoTrack sync.Map
 
+	// 资源自适应并发（adaptive.go）：连续模型故障 + 连接池/内存压力 → 收缩新领取的
+	// worker 并发；连续成功恢复后自动回到用户配置值。只收缩、不扩容。
+	// 故障计数按任务隔离，连接池/内存压力是全局信号。
+	adaptMu       sync.Mutex
+	adaptStates   map[string]*adaptState
+	adaptEnabled  atomic.Bool
+	adaptPressure atomic.Int64 // 0 正常 / 1 高压 / 2 极高
+	adaptMemoryMB atomic.Int64 // >0 时按进程堆内存判定压力
+
 	// deleteMu makes installing the delete barrier atomic with registering a new
 	// task operation. Once BeginDelete returns, every admitted writer is reflected
 	// in inflight and every later writer is rejected.
@@ -307,6 +316,9 @@ func (e *Engine) StopTask(taskID string) {
 	e.stamped.Delete(taskID)
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
+	e.adaptMu.Lock()
+	delete(e.adaptStates, taskID)
+	e.adaptMu.Unlock()
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -929,11 +941,15 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	startAutopilotLoopOnce.Do(func() {
 		go e.startAutopilotLoop(ctx)
 	})
+	// 资源自适应：先刷一次配置（采样器首个 tick 在 15s 后），再启动全进程采样。
+	e.refreshAdaptiveConfig()
+	startAdaptiveLoopOnce.Do(func() { e.startAdaptiveSampler(ctx) })
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	for i := 0; i < workers; i++ {
 		name := fmt.Sprintf("work#%d", i+1)
-		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name) })
+		idx := i + 1
+		runTaskRoutine(rt, func(loopCtx context.Context) { e.workerLoop(loopCtx, t, name, idx, workers) })
 	}
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
@@ -948,6 +964,9 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 
 // startAutopilotLoopOnce 保证全进程只有一个看门狗协程（首个任务 Run 时启动）。
 var startAutopilotLoopOnce sync.Once
+
+// startAdaptiveLoopOnce 保证全进程只有一个资源压力采样协程（首个任务 Run 时启动）。
+var startAdaptiveLoopOnce sync.Once
 
 // plannerRoundTimeout 是**一轮规划**自身的墙钟上限（与任务 deadline 无关）。
 //
@@ -1352,7 +1371,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	}
 }
 
-func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+func (e *Engine) workerLoop(ctx context.Context, t *Task, name string, idx, base int) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -1386,6 +1405,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 				return
 			}
 			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
+		}
+		// 资源自适应：压力下降级时，编号超出当前有效上限的 worker 只休眠不领取。
+		// 已在跑的意图不受影响；压力解除后自动恢复领取。
+		if limit := e.adaptiveWorkerLimitNow(t.ID, base); idx > limit {
+			if sleepCtx(ctx, 1500*time.Millisecond) {
+				return
+			}
+			continue
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
@@ -1695,6 +1722,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		stopReason = db.IntentStopTimeout
 		log.Printf("[worker %s] intent %d 运行超时(exhausted)，收尾后写回 %s", name, intent.ID, wrote)
 	}
+	// 资源自适应反馈：只有 LLM 层故障/额度耗尽才降并发；业务性 blocked 不降。
+	e.noteIntentOutcome(t.ID, reason == harness.ReasonModelError || isTaskLLMChainExhausted(err))
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
 	} else {
@@ -1835,7 +1864,7 @@ func (e *Engine) claimNext(t *Task, name string) *db.Node {
 		if gate && e.intentRequiresPending(t, in) {
 			continue
 		}
-		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
+		if ok, _ := t.Store.ClaimIntentWithAssetLease(in.ID, name); ok {
 			return in
 		}
 	}

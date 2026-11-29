@@ -78,7 +78,8 @@ func (s *Server) deleteEvalBenchmark(w http.ResponseWriter, r *http.Request) {
 }
 
 // scoreEvalBenchmark 对某个任务按标准答案判卷。
-// ?task=<id> 必填——判卷对象是「跑过靶场的那个任务」。
+// ?task=<id> 必填——判卷对象是「跑过靶场的那个任务」。支持逗号分隔多个任务 id，
+// 用于同一靶场跑多轮后取均值（结果里的 runs/aggregate）。
 func (s *Server) scoreEvalBenchmark(w http.ResponseWriter, r *http.Request) {
 	pg := s.m.PG()
 	if pg == nil {
@@ -90,8 +91,18 @@ func (s *Server) scoreEvalBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法的标准答案 id")
 		return
 	}
-	taskID := strings.TrimSpace(r.URL.Query().Get("task"))
-	if taskID == "" {
+	taskIDs := make([]int64, 0, 4)
+	for _, part := range strings.Split(r.URL.Query().Get("task"), ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			tid, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || tid <= 0 {
+				writeErr(w, 400, "非法的任务 id："+v)
+				return
+			}
+			taskIDs = append(taskIDs, tid)
+		}
+	}
+	if len(taskIDs) == 0 {
 		writeErr(w, 400, "缺少 ?task=<任务 id>：判卷对象是跑过靶场的那个任务")
 		return
 	}
@@ -100,28 +111,82 @@ func (s *Server) scoreEvalBenchmark(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "标准答案不存在")
 		return
 	}
-	findings, _, err := pg.ListFindingsPage(db.FindingFilter{TaskID: taskID}, 1, 1000)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	names := s.reportAssetNames(findings)
-	actual := make([]db.ActualFinding, 0, len(findings))
-	for _, f := range findings {
-		labels := make([]string, 0, len(f.AssetIDs))
-		for _, aid := range f.AssetIDs {
-			if n := strings.TrimSpace(names[aid]); n != "" {
-				labels = append(labels, n)
+
+	runs := make([]map[string]any, 0, len(taskIDs))
+	scores := make([]db.BenchmarkScore, 0, len(taskIDs))
+	var totalTokens, totalDuration int64
+	var durationCount int
+	for _, taskID := range taskIDs {
+		taskKey := strconv.FormatInt(taskID, 10)
+		findings, _, err := pg.ListFindingsPage(db.FindingFilter{TaskID: taskKey}, 1, 1000)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		names := s.reportAssetNames(findings)
+		actual := make([]db.ActualFinding, 0, len(findings))
+		for _, f := range findings {
+			labels := make([]string, 0, len(f.AssetIDs))
+			for _, aid := range f.AssetIDs {
+				if n := strings.TrimSpace(names[aid]); n != "" {
+					labels = append(labels, n)
+				}
+			}
+			actual = append(actual, db.ActualFinding{
+				FindingID: f.ID, VulnClass: f.VulnClass, Name: f.Name, AssetLabels: labels,
+				Severity:    f.Severity,
+				HasEvidence: strings.TrimSpace(f.Evidence) != "",
+				HasTraffic:  f.TrafficCount > 0,
+				Status:      f.Status,
+			})
+		}
+		score := db.ScoreBenchmark(b.Expected, actual)
+		scores = append(scores, score)
+
+		var tokens, duration int64
+		if sum, err := pg.BenchmarkSummary(r.Context(), 0, []int64{taskID}); err == nil {
+			for _, t := range sum.Tasks {
+				tokens += t.Tokens
+				duration += t.DurationMinutes
 			}
 		}
-		actual = append(actual, db.ActualFinding{
-			FindingID: f.ID, VulnClass: f.VulnClass, Name: f.Name, AssetLabels: labels,
+		totalTokens += tokens
+		if duration > 0 {
+			totalDuration += duration
+			durationCount++
+		}
+		runs = append(runs, map[string]any{
+			"task_id":          taskKey,
+			"score":            score,
+			"tokens":           tokens,
+			"duration_minutes": duration,
 		})
 	}
-	score := db.ScoreBenchmark(b.Expected, actual)
-	writeJSON(w, 200, map[string]any{
+
+	aggregate := db.AggregateBenchmarkScores(scores)
+	var avgDuration float64
+	if durationCount > 0 {
+		avgDuration = float64(totalDuration) / float64(durationCount)
+	}
+	resp := map[string]any{
 		"benchmark": map[string]any{"id": b.ID, "name": b.Name},
-		"task_id":   taskID,
-		"score":     score,
-	})
+		"runs":      runs,
+		"aggregate": map[string]any{
+			"runs":                 aggregate.Runs,
+			"expected":             aggregate.Expected,
+			"matched":              aggregate.Matched,
+			"unverified_high":      aggregate.UnverifiedHigh,
+			"avg_recall":           aggregate.AvgRecall,
+			"avg_evidence_rate":    aggregate.AvgEvidence,
+			"avg_score":            aggregate.AvgScore,
+			"total_tokens":         totalTokens,
+			"avg_duration_minutes": avgDuration,
+		},
+	}
+	// 单轮时保留旧字段（task_id / score 在顶层），兼容既有调用方。
+	if len(runs) == 1 {
+		resp["task_id"] = runs[0]["task_id"]
+		resp["score"] = scores[0]
+	}
+	writeJSON(w, 200, resp)
 }

@@ -1111,6 +1111,8 @@ function ConcurrencySettingsDialog() {
   const [open, setOpen] = React.useState(false);
   const [enabled, setEnabled] = React.useState(false);
   const [limit, setLimit] = React.useState("5");
+  const [adaptiveOn, setAdaptiveOn] = React.useState(true);
+  const [adaptiveMem, setAdaptiveMem] = React.useState("0");
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
 
@@ -1122,6 +1124,8 @@ function ConcurrencySettingsDialog() {
       .then((settings) => {
         setEnabled(!!settings.task_concurrency_enabled);
         setLimit(String(settings.task_concurrency_limit ?? 5));
+        setAdaptiveOn(settings.adaptive_concurrency_enabled !== false);
+        setAdaptiveMem(String(settings.adaptive_concurrency_memory_mb ?? 0));
       })
       .catch(() => {
         // Keep the dialog usable with defaults; reopening retries the request.
@@ -1131,9 +1135,15 @@ function ConcurrencySettingsDialog() {
 
   async function save() {
     const nextLimit = Math.max(1, Math.floor(Number(limit) || 5));
+    const nextMem = Math.max(0, Math.floor(Number(adaptiveMem) || 0));
     setSaving(true);
     try {
-      await api.setSettings({ task_concurrency_enabled: enabled, task_concurrency_limit: nextLimit });
+      await api.setSettings({
+        task_concurrency_enabled: enabled,
+        task_concurrency_limit: nextLimit,
+        adaptive_concurrency_enabled: adaptiveOn,
+        adaptive_concurrency_memory_mb: nextMem,
+      });
       toast.success(enabled ? `已开启并发限制：最多同时运行 ${nextLimit} 个任务` : "已关闭任务并发限制");
       setOpen(false);
     } catch (error) {
@@ -1179,6 +1189,37 @@ function ConcurrencySettingsDialog() {
               />
             </div>
           )}
+          <div className="border-t pt-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="grid gap-1">
+                <Label htmlFor="adaptive-concurrency-enabled">资源自适应并发</Label>
+                <span className="text-muted-foreground text-xs">
+                  LLM 连续故障或连接池/内存压力时自动收缩新领取的 worker 并发，压力解除后恢复；只会低于任务设置的并发数
+                </span>
+              </div>
+              <Switch
+                id="adaptive-concurrency-enabled"
+                checked={adaptiveOn}
+                onCheckedChange={setAdaptiveOn}
+                disabled={loading}
+              />
+            </div>
+            {adaptiveOn && (
+              <div className="mt-3 grid gap-2">
+                <Label htmlFor="adaptive-concurrency-memory">进程内存压力阈值（MB）</Label>
+                <Input
+                  id="adaptive-concurrency-memory"
+                  type="number"
+                  min={0}
+                  className="w-32"
+                  value={adaptiveMem}
+                  onChange={(event) => setAdaptiveMem(event.target.value)}
+                  disabled={loading}
+                />
+                <span className="text-muted-foreground text-xs">0 表示不按内存判定（默认）</span>
+              </div>
+            )}
+          </div>
         </div>
         <DialogFooter>
           <DialogClose asChild>

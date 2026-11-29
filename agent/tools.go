@@ -758,7 +758,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// 宿主工具体检:本机 PATH 可直接经 Bash 调用的工具(可用/缺失+安装提示),
 	// 派意图选手段以家底为准——二进制部署形态下系统里有什么就能用什么。
 	out["tools"] = hosttools.Summary()
-	// 跨任务经验沉淀（P1）：同企业历史任务的有效手法/受限教训（≤5 条，最新在前）。
+	// 技术栈 playbook：从本任务资产指纹匹配常见组件的结构化手法（命中才注入，
+	// 最多 4 栈×4 条）。让规划者按「已知组件该打什么」组织意图，而不是套通用
+	// 扫描清单；手法是提示不是保证，版本/入口以实测为准。
+	if pb := t.techPlaybook(); len(pb) > 0 {
+		out["tech_playbook"] = pb
+	}
 	// 让新任务的 planner 站在前 N-1 个任务的经验上，而不是每次从零摸索。
 	// nil（未接线，如测试构造）= 块省略。
 	if t.crossLessons != nil {
@@ -1250,6 +1255,23 @@ func compactFinding(n *db.Node) map[string]any {
 	return m
 }
 
+// findingEvidenceGap 判断一条 finding 节点是否「高危但证据不足」：无流量绑定且
+// 证据文本为空。与收尾守卫、报告标注、评测基线同一口径。
+func findingEvidenceGap(n *db.Node) bool {
+	if n == nil || n.TrafficCount > 0 {
+		return false
+	}
+	var p map[string]any
+	_ = json.Unmarshal(n.Payload, &p)
+	sev, _ := p["severity"].(string)
+	sev = strings.ToLower(strings.TrimSpace(sev))
+	if sev != "critical" && sev != "high" {
+		return false
+	}
+	ev, _ := p["evidence"].(string)
+	return strings.TrimSpace(ev) == ""
+}
+
 func (t *ToolSet) listFindings() actool.CoreTool {
 	return t.readExpTool("list_findings", "列本任务及直接关联任务的【确认漏洞】(紧凑：id+task_id+intent_id+vulnclass+severity+摘要+状态)。关联任务条目带 source_task_id/inherited=true 且只读。这里只含漏洞；普通探索事实用 list_facts，详情用 node_detail(id)。",
 		obj(map[string]any{}),
@@ -1268,6 +1290,12 @@ func (t *ToolSet) listFindings() actool.CoreTool {
 				m := compactFinding(n)
 				if n.FindingID > 0 {
 					m["finding_id"], m["finding_node_id"], m["traffic_count"] = n.FindingID, n.ID, n.TrafficCount
+					// 证据状态回灌：高危且无证据文本/流量时明确标未验证，规划者据此
+					// 把「补证」排进下一步，而不是等报告阶段才暴露。
+					if findingEvidenceGap(n) {
+						m["evidence_audit"] = "unverified"
+						m["evidence_hint"] = "高危发现缺少证据文本与流量绑定；报告会标注「未验证」，需补 proof/baseline 流量或可重放证据"
+					}
 				}
 				if n.Inherited {
 					m["task_id"] = n.SourceTaskID
@@ -1504,6 +1532,10 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		if rn.State == "deleted" {
 			return 0, fmt.Errorf("requires_intents %d 已被删除，不能作为前置", rid)
 		}
+	}
+	// 派单计划编译器（M-05）：利用/复现类意图必须锚在已确认的观测上。
+	if msg := dispatchPrerequisiteError(it.Summary, parentNodes, requires); msg != "" {
+		return 0, fmt.Errorf("%s", msg)
 	}
 	anchors := pidList(it.AssetIDs)
 	// 派单计划编译器（M-05）：锚点资产必须在任务授权范围内——写回闸门要等
@@ -1857,7 +1889,7 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 }
 
 func (t *ToolSet) proveGoal() actool.CoreTool {
-	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。",
+	return t.writeExpTool("prove_goal", "当你判断某个发现/事实证明了某个目标达成时调用：把证据节点连到目标节点，并标记目标 met。若目标带结构化验收标准（verification：数据量/身份对照/附件/对象），系统会先做量化核对，不达标会拒绝并把缺口告诉你。",
 		obj(map[string]any{
 			"goal_id":     idp("目标节点 id"),
 			"evidence_id": idp("证明它的发现/事实节点 id"),
@@ -1883,6 +1915,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil
 			}
 			if msg := capabilityEvidenceError(goalNode, evidenceNode); msg != "" {
+				return actool.Errorf(msg), nil
+			}
+			if msg := verificationEvidenceError(goalNode, evidenceNode); msg != "" {
 				return actool.Errorf(msg), nil
 			}
 			_ = t.ts.Link(ev, db.RelProves, goal)
@@ -2170,9 +2205,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				"。已生效的引用已正常绑定；若这些 ID 确实存在，请用 traffic_get 核实真实 ID 后用 bind_finding_traffic 补绑。"
 		}
 		// 攻击链自动续跳（v0.4.63 红队批次下放）：只有新建的 finding 才续跳；重复上报（已合并）不派。
+		// 证据缺口（SRC 审查 + 确定性复核）合并后交给续跳目标：高危不能停在「存在性」。
 		if !recorded.Duplicate {
+			missing := append([]string{}, review.Missing...)
+			missing = append(missing, audit.Missing...)
 			if cid, note := t.dispatchChainIntent(a.VulnClass, a.Name, a.Summary, a.Severity,
-				pidList(a.AssetIDs), recorded.NodeID, pid(a.IntentID), review.Missing); cid > 0 || note != "" {
+				pidList(a.AssetIDs), recorded.NodeID, pid(a.IntentID), missing); cid > 0 || note != "" {
 				result.ChainIntentID = cid
 				result.ChainNote = note
 			}
@@ -2553,8 +2591,9 @@ func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
 }
 
 type goalItem struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass"`
+	Text         string            `json:"text"`
+	VulnClass    string            `json:"vulnclass"`
+	Verification *GoalVerification `json:"verification,omitempty"`
 }
 
 // addOneGoal 挂一条 goal 节点(open)到探索图:连到任务根(origin fact,rel spawns)。
@@ -2568,6 +2607,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	payload := map[string]any{"text": text}
 	if vc := db.NormalizeVulnClass(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
+	}
+	if it.Verification != nil {
+		payload["verification"] = it.Verification
 	}
 	origin := t.worker
 	if origin == "" {
@@ -2589,11 +2631,13 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 	return writeTool("set_goals",
 		"给【本任务】新增探索目标(goal)。目标=最终可交付/可核验的结果,不是攻击步骤或侦察动作。\n"+
 			"★优先批量:多个目标放进 goals 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 goals 直接给顶层 text。\n"+
-			"vulnclass 可选:对应漏洞类,标准类别:"+db.VulnClassPromptText()+";业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。",
+			"vulnclass 可选:对应漏洞类,标准类别:"+db.VulnClassPromptText()+";业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。\n"+
+			"★verification 可选(强烈建议给数据量/越权/数据集类目标加):可程序核对的量化验收标准,prove_goal 会先核对它再决定是否 met。拿不准就省略,不要编造。",
 		obj(map[string]any{
-			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)+ verification(可选,见下方结构)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"text":      str("[单条] 一个独立可验证的最终目标"),
 			"vulnclass": str("[单条] 对应漏洞类(若明确),标准类别:" + db.VulnClassPromptText() + ";业务逻辑目标可留空"),
+			"verification": goalVerificationSchema(),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.ts == nil {

@@ -59,6 +59,11 @@ func (e *Engine) nudgeCoverageGaps(t *Task) {
 	if e.m.pg == nil || t == nil || t.Store == nil {
 		return
 	}
+	// 预算配额：任务已进入 token 收敛区间时不再催办新覆盖——催办会把 planner 推向
+	// 铺新方向，与预算提醒的收敛目标相反。硬阈值已由 checkTaskBudget 统一收尾。
+	if e.coverageNudgeSuppressed(t) {
+		return
+	}
 	var assets int
 	tid := t.ID
 	_ = e.m.pg.QueryRow(`SELECT count(*) FROM task_asset_links WHERE task_id=$1`, tid).Scan(&assets)

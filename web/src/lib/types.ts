@@ -1299,6 +1299,10 @@ export interface Settings {
   // 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
   task_concurrency_enabled?: boolean; // 默认 false
   task_concurrency_limit?: number; // 开启后默认 5
+  // 资源自适应并发：LLM 连续故障/连接池或内存压力时收缩新领取的 worker 并发，
+  // 压力解除自动恢复；只会低于 workers，不会超过。
+  adaptive_concurrency_enabled?: boolean; // 默认 true
+  adaptive_concurrency_memory_mb?: number; // 0=不按进程堆内存判定
   // 任务自动收尾（v0.5.0）：连续无新增 / 覆盖率达标 / 最大规划轮数。
   auto_finish_enabled?: boolean; // 默认 true
   auto_finish_idle_rounds?: number; // 默认 3，范围 2–20

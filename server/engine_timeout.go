@@ -321,6 +321,20 @@ func (e *Engine) settleTaskWithReason(ctx context.Context, t *Task, reason, deta
 	metGoals, totalGoals := taskGoalProgress(t)
 	allGoalsMet := totalGoals == 0 || metGoals >= totalGoals
 	status := settleTerminalStatus(allGoalsMet, reason, met)
+	// 证据闸门（M-14 闭环）：高危发现证据未验证时不允许把任务判成 done。
+	// 判 timeout 是刻意的——界面显示「未完成」，提示人补证或降级，而不是把
+	// 「没证据的高危」当成已完成交付。goal_met/超时路径都受同一守卫约束。
+	// timeout 本身已是未完成，不需要再看。
+	if status == "done" && e.m.pg != nil {
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+			if n, err := e.m.pg.CountUnverifiedHighFindings(tid); err == nil && n > 0 {
+				status = "timeout"
+				log.Printf("[settle] task %s 有 %d 条高危发现证据未验证，终态由 done 降为 timeout", t.ID, n)
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+					Summary: fmt.Sprintf("收尾守卫：%d 条高危发现缺少证据文本或流量绑定，任务不判完成；请补证或人工降级后复核", n)})
+			}
+		}
+	}
 	if status == "timeout" && !allGoalsMet {
 		log.Printf("[settle] task %s 目标未全部达成(%d/%d)，终态记 timeout（未完成）而非 done", t.ID, metGoals, totalGoals)
 	}

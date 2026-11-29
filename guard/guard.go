@@ -35,6 +35,7 @@ type Guard struct {
 	audit       []AuditEntry
 	attrib      map[string]int // failure attribution counts (Observer / G5)
 	attribSamps map[string][]AttribSample
+	attribKinds map[string]int // 细分失败原因（timeout/network/auth/...）计数
 	reg         *hook.Registry
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 }
@@ -45,6 +46,7 @@ type Guard struct {
 type AttribSample struct {
 	Tool    string `json:"tool"`
 	Command string `json:"command,omitempty"`
+	Kind    string `json:"kind,omitempty"` // 细分失败原因（见 classifyFailure）
 	TS      int64  `json:"ts"`
 }
 
@@ -62,7 +64,7 @@ func New() *Guard { return newGuard(nil) }
 func NewWithInterceptor(ic *intercept.Interceptor) *Guard { return newGuard(ic) }
 
 func newGuard(ic *intercept.Interceptor) *Guard {
-	g := &Guard{attrib: map[string]int{}, attribSamps: map[string][]AttribSample{}, interceptor: ic}
+	g := &Guard{attrib: map[string]int{}, attribSamps: map[string][]AttribSample{}, attribKinds: map[string]int{}, interceptor: ic}
 	g.reg = hook.NewRegistry().
 		On(hook.PreToolUse, g.preToolUse).
 		On(hook.PostToolUse, g.postToolUse)
@@ -213,12 +215,56 @@ func systemBlockMessage(reason string) string {
 
 var reBlocked = regexp.MustCompile(`(?i)\b(403|forbidden|waf|blocked|rate.?limit|429|captcha|denied)\b`)
 
+// attribTools 是需要做失败归因的工具：所有会发网络请求/执行外部命令的入口。
+// 只读的本地工具（读文件、看图）失败没有「换打法」价值，不纳入统计以免噪声淹没。
+var attribTools = map[string]bool{
+	"Bash": true, "WebFetch": true, "http_request": true, "http_probe": true,
+	"auth_request": true, "session_login": true, "scan_with_nuclei": true,
+	"diff_responses": true,
+}
+
+var (
+	reKindRate     = regexp.MustCompile(`(?i)rate.?limit|429|too many requests`)
+	reKindWAF      = regexp.MustCompile(`(?i)\b(waf|captcha|blocked)\b`)
+	reKindTimeout  = regexp.MustCompile(`(?i)timeout|timed out|deadline exceeded|i/o timeout`)
+	reKindNetwork  = regexp.MustCompile(`(?i)connection refused|no such host|network is unreachable|dial tcp|tls handshake|connection reset|broken pipe`)
+	reKindAuth     = regexp.MustCompile(`(?i)\b(401|403|unauthorized|forbidden|invalid credentials|login failed|token expired)\b`)
+	reKindNotFound = regexp.MustCompile(`(?i)\b(404|not found|no such file)\b`)
+	reKindBadInput = regexp.MustCompile(`(?i)invalid (argument|parameter|value)|missing required|parse error|bad request|\b400\b`)
+)
+
+// classifyFailure 把失败结果细分成可行动的原因，供 planner/样本显示「为什么失败」。
+// 顺序有讲究：限流/封禁优先于鉴权（429 常伴 403 文案），网络类先于 notfound
+// （dial tcp: lookup x: no such host 不应被当成 404）。
+func classifyFailure(result []byte, isErr bool) string {
+	s := string(result)
+	switch {
+	case reKindRate.MatchString(s):
+		return "ratelimit"
+	case reKindWAF.MatchString(s):
+		return "waf"
+	case reKindTimeout.MatchString(s):
+		return "timeout"
+	case reKindNetwork.MatchString(s):
+		return "network"
+	case reKindAuth.MatchString(s):
+		return "auth"
+	case reKindNotFound.MatchString(s):
+		return "notfound"
+	case reKindBadInput.MatchString(s):
+		return "bad_input"
+	case isErr:
+		return "other"
+	}
+	return ""
+}
+
 // postToolUse is the Observer failure-attribution hook (G5): it classifies tool
 // results into blocked / error / ok so the planner can change strategy instead
 // of giving up at a WAF.
 func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
 	ev = unwrapDeferredEvent(ev)
-	if ev.ToolName != "Bash" {
+	if !attribTools[ev.ToolName] {
 		return hook.Result{}
 	}
 	class := "ok"
@@ -240,7 +286,11 @@ func (g *Guard) postToolUse(_ context.Context, ev hook.Event) hook.Result {
 		if len(cmd) > attribSampleMaxBytes {
 			cmd = cmd[:attribSampleMaxBytes]
 		}
-		samps := append(g.attribSamps[class], AttribSample{Tool: ev.ToolName, Command: cmd, TS: time.Now().Unix()})
+		kind := classifyFailure(ev.Result, ev.IsError)
+		if kind != "" {
+			g.attribKinds[kind]++
+		}
+		samps := append(g.attribSamps[class], AttribSample{Tool: ev.ToolName, Command: cmd, Kind: kind, TS: time.Now().Unix()})
 		if len(samps) > attribSampleMax {
 			samps = samps[len(samps)-attribSampleMax:]
 		}
@@ -268,7 +318,7 @@ func (g *Guard) Attributions() map[string]int {
 func (g *Guard) AttributionStats() map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	out := make(map[string]any, len(g.attrib)+1)
+	out := make(map[string]any, len(g.attrib)+2)
 	for k, v := range g.attrib {
 		out[k] = v
 	}
@@ -280,6 +330,13 @@ func (g *Guard) AttributionStats() map[string]any {
 	}
 	if len(samps) > 0 {
 		out["samples"] = samps
+	}
+	if len(g.attribKinds) > 0 {
+		kinds := make(map[string]int, len(g.attribKinds))
+		for k, v := range g.attribKinds {
+			kinds[k] = v
+		}
+		out["failure_kinds"] = kinds
 	}
 	return out
 }

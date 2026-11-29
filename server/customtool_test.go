@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -170,8 +172,34 @@ func TestDetectPython(t *testing.T) {
 		t.Skip("本机没有可用的 Python 3")
 	}
 	// 探测到的解释器必须真能执行——这正是 detectPython 加版本验证的意义。
-	if !probePython3(p) {
+	cmd, args := resolveInterp(p)
+	if cmd == "" || !probePython3(cmd, args...) {
 		t.Fatalf("detectPython 返回 %q 但执行失败（不应把应用商店别名当解释器）", p)
+	}
+}
+
+// resolveInterp 要区分「含空格的绝对路径」与「命令 + 参数」（如 py -3）。
+func TestResolveInterp(t *testing.T) {
+	if cmd, args := resolveInterp("  "); cmd != "" || len(args) != 0 {
+		t.Fatalf("空配置应解析为空: %q %v", cmd, args)
+	}
+	if cmd, args := resolveInterp("python3"); cmd != "python3" || len(args) != 0 {
+		t.Fatalf("单命令应原样返回: %q %v", cmd, args)
+	}
+	if cmd, args := resolveInterp("py -3"); cmd != "py" || len(args) != 1 || args[0] != "-3" {
+		t.Fatalf("「命令 + 参数」应拆分: %q %v", cmd, args)
+	}
+	// 含空格的绝对路径整串就是路径，不能按空白拆。
+	p := filepath.Join(t.TempDir(), "my python.exe")
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, args := resolveInterp(p); cmd != p || len(args) != 0 {
+		t.Fatalf("含空格的路径应整体保留: %q %v", cmd, args)
+	}
+	// 含空格的路径 + 参数：路径部分整体保留，后面的才是参数。
+	if cmd, args := resolveInterp(p + " -3"); cmd != p || len(args) != 1 || args[0] != "-3" {
+		t.Fatalf("含空格路径带参数应正确拆分: %q %v", cmd, args)
 	}
 }
 

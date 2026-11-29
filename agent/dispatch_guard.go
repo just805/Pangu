@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/just805/pangu/db"
@@ -47,8 +48,28 @@ func (t *ToolSet) dispatchScopeError(anchors []int64) string {
 		len(foreign), t.assetLabel(foreign))
 }
 
-// dispatchParentVerdictError 拒绝把「已排除」的结论当新方向的依据。
+// exploitIntentRe 是「利用/复现」类意图的强信号。刻意只收高风险动作词，
+// 不收 sqlmap/ffuf 这类探测工具名——只读探测不该被前置证据闸门拦住。
+var exploitIntentRe = regexp.MustCompile(`(?i)(--dump|--os-shell|getshell|拿\s*shell|反弹\s*shell|webshell|反序列化利用|命令执行验证|代码执行验证|越权(读取|访问|修改)|未授权(读取|访问|修改)|批量拖库|利用成功)`)
+
+// dispatchPrerequisiteError 要求「利用/复现」类意图必须锚在已确认的观测上：
+// 要么带 parent_ids（事实/发现），要么带 requires_intents（前置探索意图）。
 //
+// 为什么：没有观测就派利用，worker 只能靠猜——要么空跑一轮，要么把「猜」写成
+// 高危发现（正是未验证率的主要来源）。这里只拦截强利用信号；普通侦察/扫描不受影响。
+func dispatchPrerequisiteError(summary string, parents []*db.Node, requires []int64) string {
+	if len(parents) > 0 || len(requires) > 0 {
+		return ""
+	}
+	if !exploitIntentRe.MatchString(summary) {
+		return ""
+	}
+	return "该意图是【利用/复现】类，但没有 parent_ids（已确认的事实/发现）也没有 requires_intents（前置探索意图）：" +
+		"请先把支撑它的观测写成 fact，用 parent_ids 挂上；或先派一条只做观测的前置意图并用 requires_intents 关联。" +
+		"没有观测依据的利用只会空跑或产出未验证的高危结论。"
+}
+
+// dispatchParentVerdictError 拒绝把「已排除」的结论当新方向的依据。
 // 「已排除」意味着某条路径被具体控制点挡住了；在此基础上继续派利用/验证意图，
 // 要么是无效重复，要么说明排除判断本身有问题——两种情况都应该让 planner 先看
 // 清那条结论，而不是径直往下派。

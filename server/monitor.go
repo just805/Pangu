@@ -120,6 +120,7 @@ func (s *Server) systemMonitor(w http.ResponseWriter, r *http.Request) {
 		"activity_drops":   drops,
 		"sse_subscribers":  s.engine.Broadcaster().SubscriberCount(),
 		"llm_ready":        s.engine.Ready(),
+		"adaptive":         s.engine.AdaptiveSnapshot(),
 		"tasks":            tasks,
 	}
 

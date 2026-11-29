@@ -69,9 +69,9 @@ func TestPythonInterpreterCachedDeterministic(t *testing.T) {
 			t.Fatalf("探测结果不稳定：%q vs %q", first, got)
 		}
 	}
-	// 本机有没有 python 都可能，但若探测到了，必须是 python3 或 python。
+	// 本机有没有 python 都可能，但若探测到了，必须是 python3 / python / py -3。
 	switch first {
-	case "", "python3", "python":
+	case "", "python3", "python", "py -3":
 	default:
 		t.Errorf("探测结果异常：%q", first)
 	}

@@ -311,14 +311,24 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 
 	// ── 三、漏洞明细:按类别分组折叠(类内按严重度降序),类别按条数降序──
 	d.H1("三、漏洞明细")
+	if unverified := countFindingsUnverified(in.Findings); unverified > 0 {
+		d.P(fmt.Sprintf("本章共 %d 条发现，其中 %d 条为未验证高危（标题带「未验证」标记）："+
+			"这些发现缺少证据文本或流量绑定，结论待复核，修复优先级需人工确认。",
+			len(in.Findings), unverified))
+	}
 	groups := groupByClass(in.Findings)
 	for gi, g := range groups {
 		d.H2(fmt.Sprintf("3.%d %s(共 %d 条)", gi+1, g.class, len(g.items)))
 		for fi, f := range g.items {
 			// 漏洞标题保持公文黑体正文色。此前按严重度染成橙/红色，Word 里像
 			// 超链接或报错提示，正式报告观感很差；严重度已在方括号里标明。
-			d.H3(fmt.Sprintf("3.%d.%d [%s] %s", gi+1, fi+1, SeverityCN(f.Severity), findingTitle(f)))
+			d.H3(fmt.Sprintf("3.%d.%d [%s] %s", gi+1, fi+1, SeverityCN(f.Severity), findingTitleWithEvidence(f)))
 			d.Meta("漏洞类别", nz(f.VulnClass, "未分类"))
+			// 证据状态：高危缺证据的发现必须与已证实漏洞分开标注，避免「报得多」
+			// 被当成「挖得深」。
+			if FindingUnverified(f) {
+				d.Meta("证据状态", "未验证（缺少证据文本与流量绑定，结论待复核）")
+			}
 			// CVSS（M-11）：向量由 Agent 提供、分数由平台计算——报告里给出确定性依据。
 			if f.CVSSScore != nil {
 				d.Meta("CVSS", fmt.Sprintf("%.1f  %s", *f.CVSSScore, nz(f.CVSSVector, "")))

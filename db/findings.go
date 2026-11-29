@@ -727,6 +727,20 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// CountUnverifiedHighFindings 统计任务内 critical/high 且证据文本为空、未绑定任何
+// 流量的发现数（与评测基线 db/eval.go 同一口径）。收尾守卫用它阻止「高危无证据」
+// 的任务被判完成——这类发现是报告阶段最贵的误报来源。
+func (d *DB) CountUnverifiedHighFindings(taskID int64) (int, error) {
+	var n int
+	err := d.QueryRow(`
+SELECT COUNT(*) FROM findings f
+WHERE f.task_id=$1 AND f.merged_into_id IS NULL
+  AND f.severity IN ('critical','high')
+  AND COALESCE(NULLIF(btrim(f.evidence),''),'')=''
+  AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`, taskID).Scan(&n)
+	return n, err
+}
+
 // SetFindingReportByNodeID sets the Markdown report on the standalone finding row
 // whose node_id matches — report_finding returns that node id, so an agent tool
 // can address the finding it just created. Returns rows affected (0 when no row).

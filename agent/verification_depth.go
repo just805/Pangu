@@ -118,4 +118,11 @@ const goalsVerificationTail = `
 - 用自建测试订单把金额从 A 改成 B 后回读一致（不产生真实资金变动）；
 - 命令执行返回 uid=0 并读取 /etc/passwd 前 5 行；
 - 写测试只允许自建测试对象，criteria 里写明回读与清理要求。
+
+【结构化验收标准（set_goals 的 verification 字段，可选但建议）】对可量化的目标，在 set_goals 的每个 goal 元素上附 verification，prove_goal 会先按它做量化核对：
+- 数据读取/泄露/导出类 → {"min_records":10}（接口支持全量时填预期的全量下限）
+- 越权/未授权类 → {"min_identities":2,"object":"<受影响 URL/路径>"}
+- 大数据集/截图类 → {"require_artifact":true}
+- 只需锁定被测对象 → {"object":"<URL/路径/参数>"}
+只写能从目标推断出的硬指标；拿不准就省略整个 verification，不要臆造数字。
 `

@@ -90,4 +90,34 @@ func TestAttributionSampleRing(t *testing.T) {
 	}
 }
 
+// 失败细分：把 error/blocked 进一步归为 timeout/network/auth/ratelimit/notfound，
+// 并且对原生 HTTP 工具也生效（不再只统计 Bash）。
+func TestFailureKindClassification(t *testing.T) {
+	g := New()
+	post := func(tool, cmd, result string, isErr bool) {
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		g.Hooks().PostToolUse(context.Background(), tool, input, []byte(result), isErr)
+	}
+
+	post("Bash", "curl http://a", "curl: (28) i/o timeout", true)
+	post("http_request", "", "dial tcp: connection refused", true)
+	post("http_request", "", "HTTP 429 Too Many Requests", false)
+	post("Bash", "curl http://a", "HTTP 403 forbidden by WAF", false)
+	post("WebFetch", "", "404 not found", true)
+
+	stats := g.AttributionStats()
+	kinds, _ := stats["failure_kinds"].(map[string]int)
+	want := map[string]int{"timeout": 1, "network": 1, "ratelimit": 1, "waf": 1, "notfound": 1}
+	for k, n := range want {
+		if kinds[k] != n {
+			t.Errorf("kind %q = %d, want %d", k, kinds[k], n)
+		}
+	}
+	// 样本带上细分原因，planner 能对上「哪条/为什么」。
+	bl, _ := stats["samples"].(map[string]any)
+	if blocked, _ := bl["blocked"].([]AttribSample); len(blocked) == 0 || blocked[len(blocked)-1].Kind != "waf" {
+		t.Errorf("blocked sample should carry kind=waf, got %+v", blocked)
+	}
+}
+
 var _ = hook.PreToolUse

@@ -1458,6 +1458,79 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id
 	return n == 1, nil
 }
 
+// ClaimIntentWithAssetLease 是 ClaimIntent 的「资产租约」版本：同一探索内，若已有
+// 其它 running 意图锚定了本意图要打的资产，就不领取（返回 false，意图保持 open），
+// 等它跑完再打，避免两个 worker 并发覆盖同一目标。
+//
+// 用 per-asset 事务级 advisory lock 把「查冲突 + CAS 领取」串行化，锁按 asset_id
+// 升序获取（固定加锁顺序，避免两组意图互相等锁）。锚点为空的意图不受租约限制，
+// 走普通 CAS。
+func (s *ExplorationStore) ClaimIntentWithAssetLease(id int64, owner string) (bool, error) {
+	rows, err := s.db.Query(`SELECT asset_id FROM exploration_anchors WHERE node_id=$1 ORDER BY asset_id`, id)
+	if err != nil {
+		return false, err
+	}
+	var anchors []int64
+	for rows.Next() {
+		var a int64
+		if err := rows.Scan(&a); err != nil {
+			rows.Close()
+			return false, err
+		}
+		anchors = append(anchors, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(anchors) == 0 {
+		return s.ClaimIntent(id, owner)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, a := range anchors {
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext($1))`,
+			fmt.Sprintf("pangu-asset-%d-%d", s.expID, a)); err != nil {
+			return false, err
+		}
+	}
+	// 按 id 顺序占位 $3..，避免依赖驱动对数组参数的编码。
+	ph := make([]string, len(anchors))
+	args := make([]any, 0, len(anchors)+2)
+	args = append(args, s.expID, id)
+	for i, a := range anchors {
+		ph[i] = fmt.Sprintf("$%d", i+3)
+		args = append(args, a)
+	}
+	var busy bool
+	if err := tx.QueryRow(`SELECT EXISTS(
+  SELECT 1 FROM exploration_anchors a
+  JOIN exploration_nodes r ON r.id = a.node_id
+  WHERE r.exploration_id=$1 AND r.kind='intent' AND r.state='running' AND r.id<>$2
+    AND a.asset_id IN (`+strings.Join(ph, ",")+`))`, args...).Scan(&busy); err != nil {
+		return false, err
+	}
+	if busy {
+		return false, nil
+	}
+	res, err := tx.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Stats returns node counts grouped by kind (for dashboard).
 func (s *ExplorationStore) Stats() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT kind, count(*) FROM exploration_nodes WHERE exploration_id=$1 GROUP BY kind`, s.expID)

@@ -182,10 +182,24 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 
 const settingPythonInterp = "python_interpreter"
 
-// detectPython finds a python interpreter absolute path (python3 preferred).
+// detectPython finds a python interpreter (python3 preferred, then python, then
+// the Windows launcher `py -3`). The result is either an absolute path or a
+// "command + args" form such as "py -3"; callers must go through resolveInterp.
 func detectPython() string {
-	for _, c := range []string{"python3", "python"} {
-		p, err := exec.LookPath(c)
+	candidates := []struct {
+		name string
+		args []string
+	}{
+		{"python3", nil},
+		{"python", nil},
+		// Windows 官方安装器默认装 py launcher（py.exe），PATH 里未必有
+		// python3.exe / python.exe（也可能被应用商店别名占位）。`py -3` 是
+		// 官方推荐的显式选择 Python 3 的方式，能兜住「装了 Python 但命令名
+		// 探测不到」的环境。
+		{"py", []string{"-3"}},
+	}
+	for _, c := range candidates {
+		p, err := exec.LookPath(c.name)
 		if err != nil {
 			continue
 		}
@@ -193,19 +207,47 @@ func detectPython() string {
 		// 可能只是「应用执行别名」——LookPath 命中，一执行就报 exit 9009 并提示
 		// 去 Microsoft Store 安装。只看 PATH 会把这种壳当成可用解释器，
 		// 结果是自定义 Python 工具全部执行失败。
-		if probePython3(p) {
-			return p
+		if probePython3(p, c.args...) {
+			return strings.Join(append([]string{p}, c.args...), " ")
 		}
 	}
 	return ""
 }
 
 // probePython3 跑一次版本检查确认解释器真的可用且是 Python 3。
-func probePython3(path string) bool {
+func probePython3(path string, extra ...string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, path,
-		"-c", "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)").Run() == nil
+	args := append(append([]string{}, extra...), "-c",
+		"import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)")
+	return exec.CommandContext(ctx, path, args...).Run() == nil
+}
+
+// resolveInterp 把解释器配置拆成「命令 + 参数」。
+//
+// 配置既可能是用户手填/自动探测落库的绝对路径（Windows 下常含空格），
+// 也可能是 "py -3" 这种「命令 + 参数」形式：整串能命中文件就当作单一路径，
+// 否则按空白拆分。返回空命令表示没有可用解释器。
+func resolveInterp(spec string) (string, []string) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return "", nil
+	}
+	if st, err := os.Stat(spec); err == nil && !st.IsDir() {
+		return spec, nil
+	}
+	fields := strings.Fields(spec)
+	if len(fields) == 0 {
+		return "", nil
+	}
+	// 「含空格的路径 + 参数」（如 "C:\Program Files\Python\py.exe" -3）：
+	// 从长到短试前缀，命中真实文件的前缀才是路径，其余是参数。
+	for i := len(fields); i > 0; i-- {
+		if st, err := os.Stat(strings.Join(fields[:i], " ")); err == nil && !st.IsDir() {
+			return strings.Join(fields[:i], " "), fields[i:]
+		}
+	}
+	return fields[0], fields[1:]
 }
 
 // pythonInterpreter resolves the interpreter: user-set > stored auto-detect > live
@@ -411,7 +453,11 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, tmp)
+	cmdName, cmdArgs := resolveInterp(interp)
+	if cmdName == "" {
+		return "", fmt.Errorf("无法解析 python 解释器配置: %q", interp)
+	}
+	c := exec.CommandContext(runCtx, cmdName, append(cmdArgs, tmp)...)
 	c.Dir = workDir
 	c.Env = append(os.Environ(), sessionEnv...) // 会话代理 env
 	for k, v := range params {                  // 标量参数镜像成 TOOL_<NAME>

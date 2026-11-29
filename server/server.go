@@ -3379,6 +3379,7 @@ func (s *Server) settingsPayload() map[string]any {
 	apc := autopilotConfigFromPG(s.m.pg)
 	ib := intentBudgetFromPG(s.m.pg)
 	tb := taskBudgetFromPG(s.m.pg)
+	ad := adaptiveConfigFromPG(s.m.pg)
 	hs := s.m.HiddenServiceConfig()
 	retentionDays, retentionMB := s.m.TrafficRetention()
 	return map[string]any{
@@ -3412,6 +3413,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"compactor_profile_id":     s.m.CompactorProfileID(),
 		"task_concurrency_enabled": concOn,    // 任务并发上限开关(默认关)
 		"task_concurrency_limit":   concLimit, // 同时运行任务上限(开启后默认5)
+		// 资源自适应并发（默认开）：LLM 连续故障/连接池或内存压力时收缩新领取的
+		// worker 并发，压力解除自动恢复；只会低于 workers，不会超过。
+		"adaptive_concurrency_enabled":   ad.Enabled,
+		"adaptive_concurrency_memory_mb": ad.MemoryMB, // 0=不按进程堆内存判定
 		// 任务自动收尾（v0.5.0）：连续无新增 / 覆盖率达标 / 最大规划轮数。
 		"auto_finish_enabled":      af.Enabled,
 		"auto_finish_idle_rounds":  af.IdleRounds,
@@ -3480,7 +3485,7 @@ func notifyDigestIntervalMin(pg *db.DB) int {
 func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
 	p := detectPython()
 	if p == "" {
-		writeErr(w, 404, "未检测到 python(python3/python 均不在 PATH)")
+		writeErr(w, 404, "未检测到 python(python3/python/py -3 均不可用)")
 		return
 	}
 	if err := s.m.pg.SetSetting(settingPythonInterp, p); err != nil {
@@ -3531,6 +3536,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 任务并发上限:同时「运行中」的任务数上限。关闭=不限;开启后新建任务超限则排队,有空位自动启动。
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
+		// 资源自适应并发：开关 + 进程堆内存上限(MB，0=不按内存判定)。
+		AdaptiveConcurrencyEnabled  *bool `json:"adaptive_concurrency_enabled"`
+		AdaptiveConcurrencyMemoryMB *int  `json:"adaptive_concurrency_memory_mb"`
 		// 任务自动收尾（v0.5.0）：连续 N 轮零新增 / 覆盖率阈值 / 最大规划轮数。
 		AutoFinishEnabled    *bool `json:"auto_finish_enabled"`
 		AutoFinishIdleRounds *int  `json:"auto_finish_idle_rounds"`
@@ -3698,6 +3706,32 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// 立即协调一次:关闭时放行全部排队,调高上限时补位启动,不必等下一个 tick。
 		go s.reconcileConcurrency()
+	}
+	// 资源自适应并发：即时生效，engine 读取原子配置后下一轮领取即按新值收缩/恢复。
+	if req.AdaptiveConcurrencyEnabled != nil || req.AdaptiveConcurrencyMemoryMB != nil {
+		cur := adaptiveConfigFromPG(s.m.pg)
+		on, mb := cur.Enabled, cur.MemoryMB
+		if req.AdaptiveConcurrencyEnabled != nil {
+			on = *req.AdaptiveConcurrencyEnabled
+		}
+		if req.AdaptiveConcurrencyMemoryMB != nil {
+			mb = *req.AdaptiveConcurrencyMemoryMB
+		}
+		if mb < 0 || mb > 1_000_000 {
+			writeErr(w, 400, "adaptive_concurrency_memory_mb 必须在 0–1000000 之间")
+			return
+		}
+		if err := s.m.pg.SetBool(settingAdaptiveEnabled, on); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if err := s.m.pg.SetSetting(settingAdaptiveMemoryMB, strconv.Itoa(mb)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if s.engine != nil {
+			s.engine.refreshAdaptiveConfig()
+		}
 	}
 	// 任务自动收尾（v0.5.0）：即时生效，下一轮 planner 读取。
 	if req.AutoFinishEnabled != nil {

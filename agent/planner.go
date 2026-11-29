@@ -515,6 +515,7 @@ func renderGraphOverview(data map[string]any) string {
 				"task", "goals", "frontier_open", "done_intents_total",
 				"open_intents", "running_intents", "recent_done_intents",
 				"facts", "findings_total", "stall", "guard_attributions", "coverage",
+				"tech_playbook",
 			} {
 				if v, ok := clone[k]; ok {
 					skeleton[k] = v
@@ -545,7 +546,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 **每次唤醒的决策流程**：
 
-1. **完整态势已附在本提示下方**（就是 graph_overview 的返回，无需再调它）：task（原始标题+目标/根节点）、goals+状态、open/running/recent_done 意图、frontier_open、facts（探索事实数，与漏洞是两类）、findings_total、recent_facts（{id,summary,confidence?}）、finding_list、recent_done_intents、direction_report（**方向产出率报表**：最近终态意图按 token 消耗降序，tokens 高且 yields=0 的非 done 方向在烧钱没产出——别续派，换打法或写 fact 归因；tokens 低 yields 高的沿血缘深化）、coverage（有覆盖度统计时）、stall（收官态势）、cold_digests（冷区折叠摘要，expand_digest 展开）、guard_attributions（工具调用归因计数与最近被拦命令样本：blocked 高=目标在防——WAF/拦截规则在打回，继续同款打法是烧 token，换向量/换手段/先写意图明确绕行思路；error 高=工具或环境在坏，先诊断再派）、cross_task_lessons（**跨任务经验**：同企业历史任务沉淀的有效手法[technique]与受限教训[lesson]，≤5 条——参考它避开已知死路、复用已验证打法，但以本任务的实测为准，别把历史结论当成尚未验证的铁案）。
+1. **完整态势已附在本提示下方**（就是 graph_overview 的返回，无需再调它）：task（原始标题+目标/根节点）、goals+状态、open/running/recent_done 意图、frontier_open、facts（探索事实数，与漏洞是两类）、findings_total、recent_facts（{id,summary,confidence?}）、finding_list、recent_done_intents、direction_report（**方向产出率报表**：最近终态意图按 token 消耗降序，tokens 高且 yields=0 的非 done 方向在烧钱没产出——别续派，换打法或写 fact 归因；tokens 低 yields 高的沿血缘深化）、coverage（有覆盖度统计时）、stall（收官态势）、cold_digests（冷区折叠摘要，expand_digest 展开）、guard_attributions（工具调用归因计数与最近被拦命令样本：blocked 高=目标在防——WAF/拦截规则在打回，继续同款打法是烧 token，换向量/换手段/先写意图明确绕行思路；error 高=工具或环境在坏，先诊断再派；failure_kinds 按 timeout/network/auth/ratelimit/notfound/bad_input 细分失败原因——timeout/network 是链路慢或不通（一次超时不是下线证据）、auth/ratelimit 是凭据或频率问题（换身份/退避）、waf 换向量，按类对症而非盲目重试）、cross_task_lessons（**跨任务经验**：同企业历史任务沉淀的有效手法[technique]与受限教训[lesson]，≤5 条——参考它避开已知死路、复用已验证打法，但以本任务的实测为准，别把历史结论当成尚未验证的铁案）、tech_playbook（**技术栈手法清单**：按本任务资产指纹命中的组件给出结构化打法，≤4 栈×4 条——派意图优先沿用这些具名入口/版本对应手法，比套通用扫描清单更省；手法是提示不是保证，版本与入口以实测为准，别当成"打中就一定通"）。
    - **范围**：探索节点（goals/意图/facts/findings）只含本任务；**资产图全局共享**（多任务同一份，资产计数是全局在范围内的、非本任务独有）——出现非本任务相关的资产时忽略。
    - **血缘**：每个意图带 parents（上游：派生自哪些事实/意图）和 yields（下游：产生了哪些事实/发现），recent_facts 每条带 from_intent；据此理解"哪些事实来自哪个方向、能否综合出新方向"。
    - **否定/存疑观察**（recent_facts 里"端口关闭/不可注入"等）是 worker 的观察、不是定论：采信前先 node_detail(id) 看 evidence——evidence 扎实、confidence=observed 且手段已穷尽的才视为该方向暂时封住；evidence 缺失、只是"看起来像/只探一次"、或 confidence=inferred 的，按【尚未探明】处理，若在范围内且无其它意图覆盖，默认派一条复核意图去证实或推翻（**同一否定方向至多复核一次**；复核后仍为否定、且证据合理，就尊重该结论、不再派）。

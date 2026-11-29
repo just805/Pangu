@@ -65,6 +65,25 @@ func evaluateTaskBudget(total int64, cfg taskBudgetConfig) (warn, hard bool) {
 	return total >= warnAt, false
 }
 
+// coverageNudgeSuppressed 判断任务是否已进入 token 预算的收敛区间（软阈值及以上）。
+// 供覆盖催办使用：预算快用完时不该再催 planner 去铺新方向，否则与「停止铺新面」
+// 的预算提醒自相矛盾。预算关闭/读取失败时返回 false（保持旧行为，不误伤）。
+func (e *Engine) coverageNudgeSuppressed(t *Task) bool {
+	if e == nil || e.m == nil || e.m.pg == nil || t == nil || t.Store == nil {
+		return false
+	}
+	cfg := taskBudgetFromPG(e.m.pg)
+	if !cfg.Enabled || cfg.Tokens <= 0 {
+		return false
+	}
+	u, err := t.Store.TokenTotal()
+	if err != nil {
+		return false
+	}
+	warn, _ := evaluateTaskBudget(int64(u.InputTokens)+int64(u.OutputTokens), cfg)
+	return warn
+}
+
 // checkTaskBudget 在规划轮入口检查任务累计 token。
 // 返回 true 表示已到硬上限、已登记收尾（调用方应直接结束本轮，省掉一次 LLM 调用）；
 // 返回 false 时若进入软提醒窗口，会向本轮 pendingTriggers 追加一条 budget 事件

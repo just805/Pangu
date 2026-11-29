@@ -32,6 +32,40 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "未分类"))
 }
 
+// FindingUnverified 判断高危发现是否缺证据：证据文本为空且未绑定任何流量。
+// 与评测基线（db/eval.go）和收尾守卫同一口径。报告据此把「已证实」与「未验证」
+// 分开标注——未验证不等于无风险，但也不能和已证实漏洞混在一张统计里。
+func FindingUnverified(f *db.DBFinding) bool {
+	if f == nil {
+		return false
+	}
+	sev := strings.ToLower(strings.TrimSpace(f.Severity))
+	if sev != "critical" && sev != "high" {
+		return false
+	}
+	return strings.TrimSpace(f.Evidence) == "" && f.TrafficCount == 0 && len(f.TrafficBindings) == 0
+}
+
+// findingTitleWithEvidence 给未验证的高危发现加醒目标记（报告标题用）。
+func findingTitleWithEvidence(f *db.DBFinding) string {
+	title := findingTitle(f)
+	if FindingUnverified(f) {
+		return title + "（未验证）"
+	}
+	return title
+}
+
+// countFindingsUnverified 统计未验证高危发现条数。
+func countFindingsUnverified(fs []*db.DBFinding) int {
+	n := 0
+	for _, f := range fs {
+		if FindingUnverified(f) {
+			n++
+		}
+	}
+	return n
+}
+
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
 // 每条含类别/状态/所属任务/证据/详细报告)。
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
@@ -45,8 +79,12 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 
 	// 摘要:各严重等级计数。
 	counts := map[string]int{}
+	unverified := 0
 	for _, f := range items {
 		counts[f.Severity]++
+		if FindingUnverified(f) {
+			unverified++
+		}
 	}
 	b.WriteString("## 摘要\n\n")
 	b.WriteString("| 严重等级 | 数量 |\n| --- | --- |\n")
@@ -54,6 +92,10 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		{"critical", "严重"}, {"high", "高危"}, {"medium", "中危"}, {"low", "低危"},
 	} {
 		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[s.key])
+	}
+	if unverified > 0 {
+		fmt.Fprintf(&b, "\n> 已证实 %d 条 / 未验证 %d 条（未验证=高危且缺少证据文本与流量绑定，结论待复核）。\n",
+			len(items)-unverified, unverified)
 	}
 	b.WriteString("\n")
 
@@ -64,11 +106,14 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 
 	b.WriteString("## 漏洞明细\n\n")
 	for i, f := range items {
-		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitleWithEvidence(f))
 		if f.VulnClass != "" {
 			fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 		}
 		fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
+		if FindingUnverified(f) {
+			b.WriteString("- **证据状态**：未验证（缺少证据文本与流量绑定，结论待复核）\n")
+		}
 		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 			fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
 		}
@@ -96,12 +141,15 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 // SingleFindingMarkdown 渲染单条漏洞为一份独立 Markdown(用于「一漏洞一文件」打包)。
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitleWithEvidence(f))
 	if f.VulnClass != "" {
 		fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 	}
 	fmt.Fprintf(&b, "- **严重等级**：%s\n", nz(f.Severity, "info"))
 	fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
+	if FindingUnverified(f) {
+		b.WriteString("- **证据状态**：未验证（缺少证据文本与流量绑定，结论待复核）\n")
+	}
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
 	}
