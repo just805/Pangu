@@ -782,7 +782,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 这类意图时，可直接读样本 triage、凭据候选与反编译产物（只读、不执行样本）。
 		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
 		t.reverseSearch(), t.reverseReadFile(),
-		// reverse_import_secrets（v0.1.37）：把样本里的高置信凭据挂到目标资产，
+		// reverse_import_secrets（v0.1.36）：把样本里的高置信凭据挂到目标资产，
 		// 后续 session_login/auth_request 直接按 auth_index 引用。
 		t.reverseImportSecrets(),
 		// reverse_sandbox_run：在隔离沙箱内真实运行 ELF 样本，采集动态行为（断网/限资源）。

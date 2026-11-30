@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+## [0.1.36] - 2026-11-30
+
+### 新增（逆向样本动态分析沙箱）
+- **ELF 样本可在隔离沙箱内真实执行**（需配置 `PANGU_SANDBOX_SAMPLE_IMAGE`）：断网、
+  只读挂载样本、内存/CPU/进程数上限、60s 超时；全局并发 2，HTTP 触发与 agent 工具
+  共用槽位并用 CAS 抢占执行权，重复触发返回 409 而不是并发写同一产物目录。
+- **行为采集**：退出码、stdout/stderr、strace 系统调用轨迹；样本在 `/tmp` 运行期
+  落盘的文件快照到产物目录，新增 `GET .../sandbox/artifact` 下载路由，前端逆向页
+  可直接点开。未配镜像、非 ELF、镜像无 strace 时明确报出限制，不把「没采到」写成
+  「没行为」。
+- 新增 worker/主 Agent 工具 `reverse_sandbox_run`（planner 不暴露）；给模型的结果改为
+  **摘要**（轨迹行数、高频系统调用、execve/connect/写文件等关键行为行），原始轨迹
+  不再整段回传，避免挤占上下文。
+
+### 新增（逆向 triage 深化与凭据入库）
+- 静态 triage 补充 **PE 签名证书、APK/JAR（二进制 AndroidManifest 与签名）、Mach-O、
+  WebAssembly** 基础画像；仍是确定性解析，不执行样本、不联网。
+- **ELF 接入 Ghidra 反编译**（此前仅 PE）；反编译产物可被 `reverse_search` /
+  `reverse_read_file` 检索。
+- 新增 `reverse_import_secrets`：把样本中的高置信凭据按去重并入目标资产 `auth`，
+  后续 `session_login` / `http_request` 可按 `auth_index` 直接使用，无需搬运明文。
+- planner 态势与 worker 提示词接入逆向样本（`reverse_samples`）：有样本时先读静态
+  结论、再按需触发沙箱动态验证；凭据候选必须实际验证后才可作为证据。
+
+### 变更（部署手册）
+- 补充旧版本镜像清理口径：删前确认新版本 healthy 且旧 tag 无容器引用；删 tag 只释放
+  差异层、共享层仍被当前镜像占用；compose 的 `pull`/`up -d` 不会自动删旧镜像。
+
 ## [0.1.35] - 2026-11-29
 
 ### 新增（评测闭环与证据闸门）

@@ -1,6 +1,6 @@
 package reverse
 
-// 静态 triage 的深度解析辅助（v0.1.37）：PE 签名证书、ZIP 内 APK/JAR 的二进制
+// 静态 triage 的深度解析辅助（v0.1.36）：PE 签名证书、ZIP 内 APK/JAR 的二进制
 // AndroidManifest 与签名、Mach-O 与 WebAssembly 的基础画像。
 // 约束不变：只做确定性解析，绝不执行样本，也不联网（证书只做本地字段提取）。
 
