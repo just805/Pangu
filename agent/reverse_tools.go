@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -38,10 +39,25 @@ type ReverseAccess interface {
 	SandboxRun(taskID, sampleID int64) (*db.ReverseSample, error)
 }
 
-var reverseAccess ReverseAccess
+var (
+	reverseAccessMu sync.RWMutex
+	reverseAccess   ReverseAccess
+)
 
 // SetReverseAccess 由 server 装配时调用；传 nil 关闭逆向工具（测试/无 PG 环境）。
-func SetReverseAccess(a ReverseAccess) { reverseAccess = a }
+// Manager 会随测试反复创建，读写必须经锁，避免与正在运行的 planner 态势读取竞态。
+func SetReverseAccess(a ReverseAccess) {
+	reverseAccessMu.Lock()
+	reverseAccess = a
+	reverseAccessMu.Unlock()
+}
+
+// getReverseAccess 返回当前注入的逆向读取入口；未注入时为 nil。
+func getReverseAccess() ReverseAccess {
+	reverseAccessMu.RLock()
+	defer reverseAccessMu.RUnlock()
+	return reverseAccess
+}
 
 // reverseTools 返回逆向工具组；三张清单共用同一实现。
 func (t *ToolSet) reverseTools() []actool.CoreTool {
@@ -54,7 +70,7 @@ func (t *ToolSet) reverseTools() []actool.CoreTool {
 // readReverseTool 构造只读工具，并统一处理「不在任务内 / 逆向库未启用」。
 func (t *ToolSet) readReverseTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return readTool(name, desc, schema, func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		if t.taskID <= 0 || reverseAccess == nil {
+		if t.taskID <= 0 || getReverseAccess() == nil {
 			return actool.Errorf(name + " 需要任务上下文与逆向样本库（当前 agent 不在任务内运行或服务端未启用逆向能力），该工具不可用。"), nil
 		}
 		return run(ctx, in)
@@ -66,7 +82,7 @@ func (t *ToolSet) reverseListSamples() actool.CoreTool {
 		"列出本任务已上传的逆向样本（客户端/二进制），含类型、大小、静态分析是否完成、凭据候选数、反编译状态与引擎。规划判断「要不要派样本分析/利用」时先看这里。",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
-			samples, err := reverseAccess.ListReverseSamples(t.taskID)
+			samples, err := getReverseAccess().ListReverseSamples(t.taskID)
 			if err != nil {
 				return actool.Errorf("读取样本列表失败：" + err.Error()), nil
 			}
@@ -130,7 +146,7 @@ func (t *ToolSet) reverseAnalyze() actool.CoreTool {
 			if a.SampleID <= 0 {
 				return actool.Errorf("sample_id 必填"), nil
 			}
-			s, err := reverseAccess.GetReverseSample(t.taskID, a.SampleID)
+			s, err := getReverseAccess().GetReverseSample(t.taskID, a.SampleID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -170,14 +186,14 @@ func (t *ToolSet) reverseSecrets() actool.CoreTool {
 			if a.SampleID <= 0 {
 				return actool.Errorf("sample_id 必填"), nil
 			}
-			s, err := reverseAccess.GetReverseSample(t.taskID, a.SampleID)
+			s, err := getReverseAccess().GetReverseSample(t.taskID, a.SampleID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if s == nil {
 				return actool.Errorf("样本不存在或不属于本任务"), nil
 			}
-			all, err := reverseAccess.ListReverseSecrets(a.SampleID)
+			all, err := getReverseAccess().ListReverseSecrets(a.SampleID)
 			if err != nil {
 				return actool.Errorf("读取凭据候选失败：" + err.Error()), nil
 			}
@@ -240,7 +256,7 @@ func (t *ToolSet) reverseReadFile() actool.CoreTool {
 			if maxBytes > 1<<20 {
 				maxBytes = 1 << 20
 			}
-			content, truncated, err := reverseAccess.ReadDecompiledFile(t.taskID, a.SampleID, a.Path, maxBytes)
+			content, truncated, err := getReverseAccess().ReadDecompiledFile(t.taskID, a.SampleID, a.Path, maxBytes)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -276,7 +292,7 @@ func (t *ToolSet) reverseSearch() actool.CoreTool {
 			if limit > 200 {
 				limit = 200
 			}
-			hits, err := reverseAccess.SearchDecompiled(t.taskID, a.SampleID, a.Query, limit)
+			hits, err := getReverseAccess().SearchDecompiled(t.taskID, a.SampleID, a.Query, limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -302,7 +318,7 @@ func (t *ToolSet) reverseSandboxRun() actool.CoreTool {
 			if a.SampleID <= 0 {
 				return actool.Errorf("sample_id 必填"), nil
 			}
-			sample, err := reverseAccess.SandboxRun(t.taskID, a.SampleID)
+			sample, err := getReverseAccess().SandboxRun(t.taskID, a.SampleID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -508,7 +524,7 @@ func sandboxLineNotable(name, line string) bool {
 // writeReverseTool 与 readReverseTool 同款守卫，但用于写操作（如凭据导入）。
 func (t *ToolSet) writeReverseTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return writeTool(name, desc, schema, func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		if t.taskID <= 0 || reverseAccess == nil {
+		if t.taskID <= 0 || getReverseAccess() == nil {
 			return actool.Errorf(name + " 需要任务上下文与逆向样本库（当前 agent 不在任务内运行或服务端未启用逆向能力），该工具不可用。"), nil
 		}
 		return run(ctx, in)
@@ -548,14 +564,14 @@ func (t *ToolSet) reverseImportSecrets() actool.CoreTool {
 			if limit > 100 {
 				limit = 100
 			}
-			sample, err := reverseAccess.GetReverseSample(t.taskID, a.SampleID)
+			sample, err := getReverseAccess().GetReverseSample(t.taskID, a.SampleID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if sample == nil {
 				return actool.Errorf("样本不存在或不属于本任务"), nil
 			}
-			secrets, err := reverseAccess.ListReverseSecrets(a.SampleID)
+			secrets, err := getReverseAccess().ListReverseSecrets(a.SampleID)
 			if err != nil {
 				return actool.Errorf("读取凭据候选失败：" + err.Error()), nil
 			}
@@ -700,10 +716,10 @@ func maskSecret(s string) string {
 // reverseSamplesOverview 为本任务生成极简样本台账，直接进 planner 态势：
 // 只带「有样本 / 有没有凭据候选 / 反编译是否可用」这三个决策信号，细节走 reverse_*。
 func (t *ToolSet) reverseSamplesOverview() []map[string]any {
-	if t.taskID <= 0 || reverseAccess == nil {
+	if t.taskID <= 0 || getReverseAccess() == nil {
 		return nil
 	}
-	samples, err := reverseAccess.ListReverseSamples(t.taskID)
+	samples, err := getReverseAccess().ListReverseSamples(t.taskID)
 	if err != nil || len(samples) == 0 {
 		return nil
 	}

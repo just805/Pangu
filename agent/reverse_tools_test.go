@@ -67,7 +67,7 @@ func resultText(res actool.Result) string {
 
 // 未注入 reverseAccess 时，工具必须给出可执行的错误而不是 nil 解引用。
 func TestReverseToolsUnavailableWithoutAccess(t *testing.T) {
-	old := reverseAccess
+	old := getReverseAccess()
 	SetReverseAccess(nil)
 	t.Cleanup(func() { SetReverseAccess(old) })
 
@@ -82,7 +82,7 @@ func TestReverseToolsUnavailableWithoutAccess(t *testing.T) {
 }
 
 func TestReverseListSamplesAndSecrets(t *testing.T) {
-	old := reverseAccess
+	old := getReverseAccess()
 	fake := &fakeReverseAccess{
 		samples: []*db.ReverseSample{{
 			ID: 3, TaskID: 7, Filename: "client.exe", Kind: "pe", SizeBytes: 1024,
@@ -119,7 +119,7 @@ func TestReverseListSamplesAndSecrets(t *testing.T) {
 }
 
 func TestReverseToolsRequireTaskContext(t *testing.T) {
-	old := reverseAccess
+	old := getReverseAccess()
 	SetReverseAccess(&fakeReverseAccess{})
 	t.Cleanup(func() { SetReverseAccess(old) })
 
@@ -217,7 +217,7 @@ func TestSummarizeSandboxResult(t *testing.T) {
 
 // 不带 asset_id 时只预览，不写库；且输出里不能出现完整凭据。
 func TestReverseImportSecretsPreviewOnly(t *testing.T) {
-	old := reverseAccess
+	old := getReverseAccess()
 	fake := &fakeReverseAccess{
 		samples: []*db.ReverseSample{{ID: 5, TaskID: 7, Filename: "client.exe", Kind: "pe"}},
 		secrets: []db.ReverseSecret{
