@@ -35,6 +35,7 @@ func TestDecompileEngineFor(t *testing.T) {
 		{"apk", &db.ReverseSample{Kind: "apk", Metadata: json.RawMessage(`{}`)}, "jadx"},
 		{"jar", &db.ReverseSample{Kind: "jar", Metadata: json.RawMessage(`{}`)}, "jadx"},
 		{"native-pe", &db.ReverseSample{Kind: "pe", Metadata: json.RawMessage(`{}`)}, "ghidra"},
+		{"native-elf", &db.ReverseSample{Kind: "elf", Metadata: json.RawMessage(`{}`)}, "ghidra"},
 	}
 	for _, c := range cases {
 		got, err := srv.decompileEngineFor(c.s, "auto")
@@ -42,8 +43,8 @@ func TestDecompileEngineFor(t *testing.T) {
 			t.Fatalf("%s: engine=%q err=%v want %q", c.name, got, err, c.want)
 		}
 	}
-	if _, err := srv.decompileEngineFor(&db.ReverseSample{Kind: "elf"}, "auto"); err == nil {
-		t.Fatal("elf auto-decompile should return an explanatory error")
+	if _, err := srv.decompileEngineFor(&db.ReverseSample{Kind: "unknown"}, "auto"); err == nil {
+		t.Fatal("unknown kind auto-decompile should return an explanatory error")
 	}
 	if got, err := srv.decompileEngineFor(&db.ReverseSample{Kind: "pe"}, "asar"); err != nil || got != "asar" {
 		t.Fatalf("explicit engine not honored: %q %v", got, err)

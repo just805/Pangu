@@ -1,6 +1,6 @@
 package server
 
-// 原生 PE 伪代码反编译（P0c）：调用 Ghidra headless（analyzeHeadless）跑内嵌脚本，
+// 原生 PE/ELF 伪代码反编译（P0c）：调用 Ghidra headless（analyzeHeadless）跑内嵌脚本，
 // 把每个函数的 C 伪代码导出到反编译产物目录。Ghidra 体积大、启动与自动分析慢，
 // 因此本引擎走**异步**执行（见 reverseDecompile 的 ghidra 分支）。
 // 样本只读，Ghidra 不会执行样本；临时工程目录执行完即删除。

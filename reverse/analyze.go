@@ -1,8 +1,10 @@
 package reverse
 
 // 桌面客户端/二进制静态 triage（P0）：不执行样本，只做确定性解析。
-// 当前覆盖 Windows PE（头/节区/导入导出/签名/.NET/加壳特征）、ELF、ZIP 类
-// （APK/JAR）与 Electron asar 识别；原生反编译在后续批次接入。
+// 覆盖 Windows PE（头/节区/导入导出/签名证书/.NET/加壳特征）、ELF（节区熵/
+// 动态导入导出/缓解措施/解释器）、Mach-O（架构/导入/节区/PIE）、WebAssembly
+// （导入导出/节区）、ZIP 类（APK 二进制 Manifest+签名证书 / JAR）与 Electron
+// asar 识别；原生反编译在 server 侧接入（Ghidra/ILSpy/JADX/asar）。
 
 import (
 	"archive/zip"
@@ -33,6 +35,15 @@ type ImportGroup struct {
 	Funcs []string `json:"funcs"`
 }
 
+// Signature 是代码签名证书的轻量摘要：谁签的、叶子证书是否过期、是否自签。
+// 不做信任链与时间戳校验——离线环境没有根证书库，且已加时间戳的签名即使证书
+// 过期仍可能有效，所以 Expired 只代表「叶子证书 NotAfter 已过」，需结合语境判断。
+type Signature struct {
+	Signers    []string `json:"signers,omitempty"`
+	Expired    bool     `json:"expired,omitempty"`
+	SelfSigned bool     `json:"self_signed,omitempty"`
+}
+
 type Meta struct {
 	Format      string        `json:"format"`
 	Machine     string        `json:"machine,omitempty"`
@@ -45,6 +56,8 @@ type Meta struct {
 	Signed      bool          `json:"signed,omitempty"`
 	Packer      string        `json:"packer,omitempty"`
 	PDB         string        `json:"pdb,omitempty"`
+	Interpreter string        `json:"interpreter,omitempty"`
+	Signature   *Signature    `json:"signature,omitempty"`
 	Mitigations []string      `json:"mitigations,omitempty"`
 	Sections    []SectionInfo `json:"sections,omitempty"`
 	Imports     []ImportGroup `json:"imports,omitempty"`
@@ -55,6 +68,15 @@ type Meta struct {
 	StringCount int           `json:"string_count"`
 	SecretCount int           `json:"secret_count"`
 	Note        string        `json:"note,omitempty"`
+	// ── APK/JAR 专项（仅对应类型填充）──
+	Package            string   `json:"package,omitempty"`
+	Permissions        []string `json:"permissions,omitempty"`
+	ExportedComponents []string `json:"exported_components,omitempty"`
+	MinSDK             string   `json:"min_sdk,omitempty"`
+	TargetSDK          string   `json:"target_sdk,omitempty"`
+	Debuggable         bool     `json:"debuggable,omitempty"`
+	Cleartext          bool     `json:"cleartext_traffic,omitempty"`
+	MainClass          string   `json:"main_class,omitempty"`
 }
 
 // Result 是一次静态分析的结果。
@@ -104,6 +126,10 @@ func Analyze(path, originalName string) (*Result, error) {
 	case isELF(data):
 		res.Kind = "elf"
 		fillELF(path, &res.Meta)
+	case isMachO(data):
+		res.Kind = fillMachO(path, &res.Meta)
+	case isWASM(data):
+		res.Kind = fillWASM(data, &res.Meta)
 	case isZIP(data):
 		res.Kind = fillZIP(data, &res.Meta)
 	case isASAR(originalName, data):
@@ -126,6 +152,7 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 	m.Timestamp = time.Unix(int64(f.TimeDateStamp), 0).UTC().Format(time.RFC3339)
 
 	var dllChars uint16
+	var secOff, secSize, expRVA, expSize uint32
 	switch oh := f.OptionalHeader.(type) {
 	case *pe.OptionalHeader32:
 		m.Magic = "PE32"
@@ -135,6 +162,8 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 		dllChars = oh.DllCharacteristics
 		m.DotNet = oh.DataDirectory[14].VirtualAddress != 0
 		m.Signed = oh.DataDirectory[4].VirtualAddress != 0
+		secOff, secSize = oh.DataDirectory[4].VirtualAddress, oh.DataDirectory[4].Size
+		expRVA, expSize = oh.DataDirectory[0].VirtualAddress, oh.DataDirectory[0].Size
 	case *pe.OptionalHeader64:
 		m.Magic = "PE32+"
 		m.Subsystem = peSubsystemName(oh.Subsystem)
@@ -143,6 +172,8 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 		dllChars = oh.DllCharacteristics
 		m.DotNet = oh.DataDirectory[14].VirtualAddress != 0
 		m.Signed = oh.DataDirectory[4].VirtualAddress != 0
+		secOff, secSize = oh.DataDirectory[4].VirtualAddress, oh.DataDirectory[4].Size
+		expRVA, expSize = oh.DataDirectory[0].VirtualAddress, oh.DataDirectory[0].Size
 	}
 
 	if dllChars&0x0040 != 0 {
@@ -188,7 +219,8 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 	syms, _ := f.ImportedSymbols()
 	byDLL := map[string][]string{}
 	for _, sym := range syms {
-		dll, fn, ok := strings.Cut(sym, ":")
+		// debug/pe 的格式是 "函数名:DLL名"（与直觉相反）。
+		fn, dll, ok := strings.Cut(sym, ":")
 		if !ok || dll == "" || fn == "" {
 			continue
 		}
@@ -207,7 +239,15 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 		}
 		m.Imports = append(m.Imports, ImportGroup{DLL: dll, Funcs: byDLL[dll]})
 	}
-	// debug/pe 不暴露导出表；P0 先保留导入表/节区/签名等可用信息。
+	// 导出表：debug/pe 不暴露，按 IMAGE_EXPORT_DIRECTORY 自己读名字表。
+	if expRVA != 0 && expSize != 0 {
+		m.Exports = peExportNames(data, expRVA, expSize, f.Sections)
+	}
+	// 代码签名：目录项存在只代表「有签名数据」，这里再取证书主体/有效期，
+	// 让规划者能判断「签名是否过期/自签」（不做信任链校验）。
+	if m.Signed && secSize > 0 {
+		m.Signature = peSignatureInfo(data, secOff, secSize)
+	}
 
 	head := data
 	if len(head) > 16<<20 {
@@ -221,6 +261,8 @@ func fillPE(f *pe.File, data []byte, m *Meta) {
 	}
 }
 
+// fillELF 解析 ELF：节区（含熵/权限位）、动态导入导出、解释器与缓解措施。
+// 静态链接样本没有 PT_INTERP/.dynsym，此时给出明确提示而不是空白。
 func fillELF(path string, m *Meta) {
 	m.Format = "ELF"
 	m.Machine = "unknown"
@@ -230,14 +272,113 @@ func fillELF(path string, m *Meta) {
 		return
 	}
 	defer f.Close()
-	m.Machine = f.Machine.String()
+	m.Machine = shortELFMachine(f.Machine.String())
 	m.Magic = f.Class.String()
+	m.EntryPoint = f.Entry
+	if f.Type == elf.ET_DYN {
+		m.Mitigations = append(m.Mitigations, "PIE")
+	}
+
+	sections := make([]SectionInfo, 0, 40)
 	for _, s := range f.Sections {
-		m.Sections = append(m.Sections, SectionInfo{Name: s.Name, Size: uint32(s.Size)})
+		if len(sections) >= 40 {
+			break
+		}
+		si := SectionInfo{
+			Name:       s.Name,
+			Size:       uint32(s.Size),
+			Executable: s.Flags&elf.SHF_EXECINSTR != 0,
+			Writable:   s.Flags&elf.SHF_WRITE != 0,
+		}
+		if s.Type != elf.SHT_NOBITS && s.Size > 0 && s.Size <= 8<<20 {
+			if b, err := s.Data(); err == nil {
+				si.Entropy = shannonEntropy(b)
+			}
+		}
+		if si.Executable && si.Entropy >= 7.2 && m.Packer == "" {
+			m.Packer = "疑似加壳（高熵可执行节区）"
+		}
+		sections = append(sections, si)
 	}
-	if len(m.Sections) > 40 {
-		m.Sections = m.Sections[:40]
+	m.Sections = sections
+
+	if sec := f.Section(".interp"); sec != nil {
+		if b, err := sec.Data(); err == nil {
+			m.Interpreter = strings.TrimRight(string(b), "\x00")
+		}
 	}
+
+	imported := map[string]bool{}
+	if syms, err := f.ImportedSymbols(); err == nil && len(syms) > 0 {
+		byLib := map[string][]string{}
+		for _, sym := range syms {
+			lib, fn := sym.Library, sym.Name
+			if lib == "" || fn == "" {
+				continue
+			}
+			imported[fn] = true
+			if len(byLib[lib]) < 12 {
+				byLib[lib] = append(byLib[lib], fn)
+			}
+		}
+		libs := make([]string, 0, len(byLib))
+		for lib := range byLib {
+			libs = append(libs, lib)
+		}
+		sort.Strings(libs)
+		for i, lib := range libs {
+			if i >= 30 {
+				break
+			}
+			m.Imports = append(m.Imports, ImportGroup{DLL: lib, Funcs: byLib[lib]})
+		}
+	}
+	if dyn, err := f.DynamicSymbols(); err == nil {
+		for _, s := range dyn {
+			if s.Section == elf.SHN_UNDEF || s.Name == "" || elf.ST_BIND(s.Info) != elf.STB_GLOBAL {
+				continue
+			}
+			m.Exports = append(m.Exports, s.Name)
+			if len(m.Exports) >= 80 {
+				break
+			}
+		}
+	}
+
+	// 缓解措施：只报能确定的事实，不猜。
+	for _, p := range f.Progs {
+		switch p.Type {
+		case elf.PT_GNU_STACK:
+			if p.Flags&elf.PF_X == 0 {
+				m.Mitigations = append(m.Mitigations, "NX")
+			}
+		case elf.PT_GNU_RELRO:
+			m.Mitigations = append(m.Mitigations, "RELRO")
+		}
+	}
+	if imported["__stack_chk_fail"] {
+		m.Mitigations = append(m.Mitigations, "StackCanary")
+	}
+	for n := range imported {
+		if strings.HasSuffix(n, "_chk") {
+			m.Mitigations = append(m.Mitigations, "FORTIFY")
+			break
+		}
+	}
+	if f.Section(".symtab") == nil {
+		m.Mitigations = append(m.Mitigations, "Stripped")
+	}
+	if len(m.Imports) == 0 {
+		m.Note = "无动态导入：可能是静态链接或已加壳；反编译（Ghidra）耗时会更长。"
+	}
+}
+
+// shortELFMachine 把 EM_X86_64 之类压成 X86_64，便于与其他格式的架构名对齐。
+func shortELFMachine(s string) string {
+	if v, ok := strings.CutPrefix(s, "EM_"); ok {
+		return v
+	}
+	return s
 }
 
 func fillZIP(data []byte, m *Meta) string {
@@ -264,10 +405,24 @@ func fillZIP(data []byte, m *Meta) string {
 	switch kind {
 	case "apk":
 		m.Format = "Android APK"
-		m.Note = "检测到 APK；jadx/apktool 反编译在现有 apk-reverse 技能中接入。"
+		if am := parseAndroidManifest(readZipFile(zr, "AndroidManifest.xml", 8<<20)); am != nil {
+			m.Package = am.Package
+			m.Permissions = am.Permissions
+			m.ExportedComponents = am.Components
+			m.MinSDK = am.MinSDK
+			m.TargetSDK = am.TargetSDK
+			m.Debuggable = am.Debuggable
+			m.Cleartext = am.Cleartext
+			m.Note = "已解析二进制 AndroidManifest（包名/权限/导出组件）；实现细节用 jadx 反编译。签名仅识别 v1（META-INF）证书，v2/v3 需 apksigner。"
+		} else {
+			m.Note = "检测到 APK，但 AndroidManifest 解析失败（可能已加固/非常规布局）；用 jadx/apktool 处理。"
+		}
+		m.Signature = zipSignature(zr)
 	case "jar":
 		m.Format = "Java JAR"
-		m.Note = "检测到 JAR；可接入 Java 反编译（后续批次）。"
+		m.MainClass = jarMainClass(readZipFile(zr, "META-INF/MANIFEST.MF", 1<<20))
+		m.Signature = zipSignature(zr)
+		m.Note = "检测到 JAR；可直接用 jadx 反编译，签名信息见上。"
 	default:
 		m.Format = "ZIP"
 	}

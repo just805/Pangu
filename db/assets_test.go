@@ -372,6 +372,51 @@ func TestUpsertHTTPServiceAuthAppend(t *testing.T) {
 }
 
 // =====================================================================
+// MergeAssetAuth（逆向样本凭据导入）
+// =====================================================================
+
+func TestMergeAssetAuth(t *testing.T) {
+	d, as, _ := testSetup(t)
+	defer d.Close()
+
+	id, err := as.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL:    "http://mergeauth.example.org/",
+		Auth:   []map[string]any{{"type": "basic", "username": "admin", "password": "pass"}},
+		TaskID: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE url = 'http://mergeauth.example.org/' OR domain IN ('mergeauth.example.org', 'example.org')`)
+
+	// 重复条目不计入新增；新条目追加。
+	added, err := as.MergeAssetAuth(id, []map[string]any{
+		{"type": "basic", "username": "admin", "password": "pass"},
+		{"type": "github_token", "token": "ghp_x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 {
+		t.Fatalf("added=%d want 1", added)
+	}
+	var cnt int
+	if err := d.QueryRow(`SELECT cardinality(auth) FROM assets WHERE id=$1`, id).Scan(&cnt); err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 2 {
+		t.Fatalf("auth cardinality=%d want 2", cnt)
+	}
+	// 空输入与非法 id 都是 no-op。
+	if n, err := as.MergeAssetAuth(id, nil); err != nil || n != 0 {
+		t.Fatalf("empty items: n=%d err=%v", n, err)
+	}
+	if n, err := as.MergeAssetAuth(0, []map[string]any{{"type": "x"}}); err != nil || n != 0 {
+		t.Fatalf("zero id: n=%d err=%v", n, err)
+	}
+}
+
+// =====================================================================
 // OtherService
 // =====================================================================
 

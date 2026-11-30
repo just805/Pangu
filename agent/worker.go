@@ -285,6 +285,8 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **副作用端点只验证不执行**：sendMsg/notify、clearCache、delete/update/save、pay/refund/confirm 等写语义端点，只记录"该能力面存在"，绝不触发；报告里写明"未执行以保持业务不破坏"。
    - 全量数据存本意图工作目录，关键样本 save_evidence 登记（**明文保真、不打码**）；用记录条数/字段敏感度/跨子系统覆盖证明影响，不要一句"存在未授权"了事。
 
+10. **本任务有逆向样本时先读静态结论（v0.1.37）**：若意图涉及客户端/App/浏览器插件/二进制，或态势里有 reverse_samples，先 reverse_list_samples 看清单与反编译状态；reverse_analyze 读 triage（硬编码 URL/域名/密钥/接口，.NET/加壳/签名），reverse_secrets 取凭据候选，反编译完成后用 reverse_search / reverse_read_file 找接口路径、加密参数与校验逻辑。**样本只读、绝不执行**。高置信凭据若对应已登记资产，用 reverse_import_secrets(sample_id, asset_id) 入库，再用 session_login / http_request 按 auth_index 验证——**验证过才算证据**，未验证的候选不得写 report_finding。
+
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
 - **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。

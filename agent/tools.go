@@ -758,6 +758,11 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// 宿主工具体检:本机 PATH 可直接经 Bash 调用的工具(可用/缺失+安装提示),
 	// 派意图选手段以家底为准——二进制部署形态下系统里有什么就能用什么。
 	out["tools"] = hosttools.Summary()
+	// 逆向样本台账（v0.1.36）：本任务上传的客户端样本、凭据候选数、反编译状态。
+	// 只给决策信号（有没有可用线索），细节走 reverse_list_samples/reverse_secrets。
+	if rs := t.reverseSamplesOverview(); len(rs) > 0 {
+		out["reverse_samples"] = rs
+	}
 	// 技术栈 playbook：从本任务资产指纹匹配常见组件的结构化手法（命中才注入，
 	// 最多 4 栈×4 条）。让规划者按「已知组件该打什么」组织意图，而不是套通用
 	// 扫描清单；手法是提示不是保证，版本/入口以实测为准。
@@ -3237,6 +3242,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.miniprogramAudit(),
 		// evidence_check（v0.4.71）：规划阶段复核高/危漏洞证据是否足以支撑危害结论。
 		t.evidenceCheck(),
+		// 逆向样本（v0.1.36）：样本 triage / 凭据候选 / 反编译产物——规划时判断
+		// 「样本里有没有可直接利用的凭据、接口、校验缺口」，避免样本只停在人工页面。
+		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
+		t.reverseSearch(), t.reverseReadFile(),
 	}
 }
 

@@ -1217,8 +1217,9 @@ CREATE TABLE IF NOT EXISTS finding_chain_edges (
 );
 CREATE INDEX IF NOT EXISTS idx_fchain_exp ON finding_chain_edges(exploration_id);
 
--- 客户端/二进制逆向样本（P0）。样本只做静态分析，绝不执行；storage_path 是
--- 服务端数据目录内的相对路径，不对外暴露。同任务同 SHA-256 只保留一份。
+-- 客户端/二进制逆向样本（P0）。静态分析不执行样本；动态分析需由用户/agent
+-- 显式触发，在 Docker 隔离沙箱（断网/限资源/超时）内运行并记录结果。storage_path
+-- 是服务端数据目录内的相对路径，不对外暴露。同任务同 SHA-256 只保留一份。
 CREATE TABLE IF NOT EXISTS reverse_samples (
     id           BIGSERIAL PRIMARY KEY,
     task_id      BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -1243,6 +1244,13 @@ ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS decompile_status TEXT NOT N
 ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS decompile_dir    TEXT NOT NULL DEFAULT '';
 ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS decompile_error  TEXT NOT NULL DEFAULT '';
 ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS decompiled_at    TIMESTAMPTZ;
+-- 沙箱受控执行（动态分析）：status 为空=未执行；running/done/failed。
+-- sandbox_dir 是产物目录（trace/stdout/stderr），sandbox_result 是结构化摘要。
+ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS sandbox_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS sandbox_dir    TEXT NOT NULL DEFAULT '';
+ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS sandbox_error  TEXT NOT NULL DEFAULT '';
+ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS sandbox_result JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE reverse_samples ADD COLUMN IF NOT EXISTS sandboxed_at   TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_reverse_samples_task_sha ON reverse_samples(task_id, sha256);
 CREATE INDEX IF NOT EXISTS idx_reverse_samples_task ON reverse_samples(task_id, id DESC);
 

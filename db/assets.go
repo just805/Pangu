@@ -194,6 +194,43 @@ func parseURL(raw string) (domain string, port int, serviceName string) {
 	return
 }
 
+// MergeAssetAuth 把凭据条目并入资产 auth 数组（按 JSON 文本去重），返回新增条数。
+// 只改 auth 与 last_seen，不动其他字段；用于把样本里提取到的凭据直接挂到目标资产，
+// 让后续 session_login/auth_request 能按 auth_index 使用（模型不必搬运明文）。
+func (s *AssetStore) MergeAssetAuth(assetID int64, items []map[string]any) (int, error) {
+	if assetID <= 0 || len(items) == 0 {
+		return 0, nil
+	}
+	raw, err := marshalJSONBArray(items)
+	if err != nil {
+		return 0, err
+	}
+	const q = `WITH before AS (
+    SELECT id, COALESCE(cardinality(auth), 0) AS n FROM assets WHERE id = $1
+)
+UPDATE assets SET
+    auth = (SELECT ARRAY(
+        SELECT DISTINCT ON (elem::text) elem
+        FROM unnest(COALESCE(auth, '{}'::jsonb[]) || $2::jsonb[]) AS elem
+    )),
+    last_seen = now()
+WHERE id = $1
+RETURNING (SELECT n FROM before), COALESCE(cardinality(auth), 0)`
+	var before, after int
+	if s.tx != nil {
+		err = s.tx.QueryRow(q, assetID, raw).Scan(&before, &after)
+	} else {
+		err = s.db.QueryRow(q, assetID, raw).Scan(&before, &after)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if after <= before {
+		return 0, nil
+	}
+	return after - before, nil
+}
+
 func marshalJSONBArray(items []map[string]any) (string, error) {
 	if len(items) == 0 {
 		return "{}", nil

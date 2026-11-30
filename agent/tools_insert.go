@@ -778,6 +778,15 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.codeAssetRegister(), t.codeScanPlan(), t.codeScanIngest(), t.codeAssetContext(),
 		// PoC 预验证（M-16）：先在本地仿制环境里跑通，再打真目标。沙箱不出网。
 		t.pocPrevalidate(),
+		// 逆向样本（v0.1.36）：worker 执行「分析客户端/取硬编码凭据/按接口清单打点」
+		// 这类意图时，可直接读样本 triage、凭据候选与反编译产物（只读、不执行样本）。
+		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
+		t.reverseSearch(), t.reverseReadFile(),
+		// reverse_import_secrets（v0.1.37）：把样本里的高置信凭据挂到目标资产，
+		// 后续 session_login/auth_request 直接按 auth_index 引用。
+		t.reverseImportSecrets(),
+		// reverse_sandbox_run：在隔离沙箱内真实运行 ELF 样本，采集动态行为（断网/限资源）。
+		t.reverseSandboxRun(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
@@ -834,6 +843,13 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.codeAssetRegister(), t.codeScanPlan(), t.codeScanIngest(), t.codeAssetContext(),
 		// PoC 预验证（M-16）：人也可以先让平台在仿制环境里验一遍 PoC。
 		t.pocPrevalidate(),
+		// 逆向样本（v0.1.36）：人可直接查看样本 triage、凭据候选与反编译产物。
+		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
+		t.reverseSearch(), t.reverseReadFile(),
+		// reverse_import_secrets：把样本凭据挂到资产（人工确认后一键落库）。
+		t.reverseImportSecrets(),
+		// reverse_sandbox_run：人工在环路上也可触发样本沙箱执行，查看动态行为。
+		t.reverseSandboxRun(),
 	}
 }
 

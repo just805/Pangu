@@ -96,6 +96,20 @@ func TestReverseSampleCRUD(t *testing.T) {
 	if sample.AnalyzedAt == nil {
 		t.Fatal("analyzed_at should be set")
 	}
+	// 沙箱受控执行结果落库。
+	if err := d.UpdateReverseSampleSandbox(s.ID, "done", "/tmp/sandbox", "", json.RawMessage(`{"exit_code":0,"trace_available":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	sample, err = d.GetReverseSample(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sample.SandboxStatus != "done" || sample.SandboxedAt == nil || sample.SandboxDir != "/tmp/sandbox" {
+		t.Fatalf("sandbox fields=%+v", sample)
+	}
+	if string(sample.SandboxResult) == "{}" || len(sample.SandboxResult) == 0 {
+		t.Fatalf("sandbox result should persist: %s", sample.SandboxResult)
+	}
 	list, err := d.ListReverseSamples(task.ID)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list=%d err=%v", len(list), err)

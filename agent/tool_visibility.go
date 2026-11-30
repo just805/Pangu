@@ -34,6 +34,9 @@ var essentialToolNames = map[string]bool{
 	// 态势与资产
 	"graph_overview": true, "list_assets": true, "node_detail": true,
 	"list_untested_assets": true, "add_task_scope": true,
+	// 逆向样本入口：其余 reverse_* 可经 DeferredInfo 延迟暴露，但「有哪些样本」必须可见，
+	// 否则模型根本不知道本任务有样本可分析，整组逆向能力等于没接。
+	"reverse_list_samples": true,
 	// 任务控制与收尾
 	"kill_work": true, "spawn_task": true, "wrapup": true, "Skill": true,
 }

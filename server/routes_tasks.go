@@ -60,6 +60,10 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tasks/{id}/reverse/samples/{sid}/decompile", s.reverseDecompile)
 	mux.HandleFunc("GET /api/tasks/{id}/reverse/samples/{sid}/decompiled", s.reverseDecompiled)
 	mux.HandleFunc("GET /api/tasks/{id}/reverse/samples/{sid}/decompiled/file", s.reverseDecompiledFile)
+	// 沙箱受控执行（动态分析）：断网 + 资源受限 + 超时，异步执行后前端轮询样本状态。
+	mux.HandleFunc("POST /api/tasks/{id}/reverse/samples/{sid}/sandbox", s.reverseSandboxRun)
+	// 沙箱产物下载（标准输出/轨迹/运行期落盘文件），path 为产物目录内相对路径。
+	mux.HandleFunc("GET /api/tasks/{id}/reverse/samples/{sid}/sandbox/artifact", s.reverseSandboxArtifact)
 	// 大样本分片上传（Cloudflare 单请求体限制的场景）。
 	mux.HandleFunc("POST /api/tasks/{id}/reverse/uploads", s.reverseChunkInit)
 	mux.HandleFunc("PUT /api/tasks/{id}/reverse/uploads/{uid}/chunks/{index}", s.reverseChunkPut)

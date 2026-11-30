@@ -30,6 +30,12 @@ type ReverseSample struct {
 	CreatedAt       time.Time       `json:"created_at"`
 	AnalyzedAt      *time.Time      `json:"analyzed_at,omitempty"`
 	SecretCount     int             `json:"secret_count"`
+	// 沙箱受控执行（动态分析）。Status 为空表示从未执行；running/done/failed。
+	SandboxStatus string          `json:"sandbox_status,omitempty"`
+	SandboxDir    string          `json:"-"`
+	SandboxError  string          `json:"sandbox_error,omitempty"`
+	SandboxResult json.RawMessage `json:"sandbox_result,omitempty"`
+	SandboxedAt   *time.Time      `json:"sandboxed_at,omitempty"`
 }
 
 type ReverseSecret struct {
@@ -46,21 +52,27 @@ type ReverseSecret struct {
 
 const reverseSampleCols = `id,task_id,filename,sha256,size_bytes,kind,status,metadata,error,storage_path,
 	decompile_engine,decompile_status,decompile_dir,decompile_error,decompiled_at,created_at,analyzed_at,
+	sandbox_status,sandbox_dir,sandbox_error,sandbox_result,sandboxed_at,
 	(SELECT count(*) FROM reverse_secrets s WHERE s.sample_id=reverse_samples.id)`
 
 func scanReverseSample(sc interface{ Scan(...any) error }) (*ReverseSample, error) {
 	var s ReverseSample
-	var meta []byte
-	var analyzed, decompiled sql.NullTime
+	var meta, sandboxResult []byte
+	var analyzed, decompiled, sandboxed sql.NullTime
 	if err := sc.Scan(&s.ID, &s.TaskID, &s.Filename, &s.SHA256, &s.SizeBytes, &s.Kind, &s.Status,
 		&meta, &s.Error, &s.StoragePath, &s.DecompileEngine, &s.DecompileStatus, &s.DecompileDir,
-		&s.DecompileError, &decompiled, &s.CreatedAt, &analyzed, &s.SecretCount); err != nil {
+		&s.DecompileError, &decompiled, &s.CreatedAt, &analyzed,
+		&s.SandboxStatus, &s.SandboxDir, &s.SandboxError, &sandboxResult, &sandboxed, &s.SecretCount); err != nil {
 		return nil, err
 	}
 	if len(meta) == 0 {
 		meta = []byte(`{}`)
 	}
 	s.Metadata = json.RawMessage(meta)
+	if len(sandboxResult) == 0 {
+		sandboxResult = []byte(`{}`)
+	}
+	s.SandboxResult = json.RawMessage(sandboxResult)
 	if analyzed.Valid {
 		t := analyzed.Time
 		s.AnalyzedAt = &t
@@ -68,6 +80,10 @@ func scanReverseSample(sc interface{ Scan(...any) error }) (*ReverseSample, erro
 	if decompiled.Valid {
 		t := decompiled.Time
 		s.DecompiledAt = &t
+	}
+	if sandboxed.Valid {
+		t := sandboxed.Time
+		s.SandboxedAt = &t
 	}
 	return &s, nil
 }
@@ -190,6 +206,37 @@ SET decompile_engine=$2, decompile_status=$3, decompile_dir=$4, decompile_error=
     decompiled_at=CASE WHEN $3='done' THEN now() ELSE decompiled_at END
 WHERE id=$1`, id, engine, status, dir, errMsg)
 	return err
+}
+
+// UpdateReverseSampleSandbox 记录一次沙箱受控执行的状态与结构化结果。
+func (d *DB) UpdateReverseSampleSandbox(id int64, status, dir, errMsg string, result json.RawMessage) error {
+	if len(result) == 0 {
+		result = json.RawMessage(`{}`)
+	}
+	_, err := d.Exec(`
+UPDATE reverse_samples
+SET sandbox_status=$2, sandbox_dir=$3, sandbox_error=$4, sandbox_result=$5,
+    sandboxed_at=CASE WHEN $2 IN ('done','failed') THEN now() ELSE sandboxed_at END
+WHERE id=$1`, id, status, dir, errMsg, result)
+	return err
+}
+
+// ClaimReverseSampleSandbox 原子抢占一次沙箱执行权：仅当样本当前不在 running 时
+// 置为 running 并返回 true。并发触发（HTTP 按钮 + agent 工具）时只有一方成功，
+// 避免同一产物目录被两个容器同时写入。
+func (d *DB) ClaimReverseSampleSandbox(id int64, dir string) (bool, error) {
+	res, err := d.Exec(`
+UPDATE reverse_samples
+SET sandbox_status='running', sandbox_dir=$2, sandbox_error='', sandbox_result='{}', sandboxed_at=NULL
+WHERE id=$1 AND sandbox_status IS DISTINCT FROM 'running'`, id, dir)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // DeleteReverseSample 删除样本并返回其存储路径（调用方负责删文件）。

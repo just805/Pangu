@@ -5,7 +5,7 @@ package server
 //   - .NET PE   → ilspycmd（需宿主安装）
 //   - Electron  → @electron/asar 解包（Node/npm 已随镜像提供）
 //   - APK/JAR   → jadx（移动端技能已依赖，宿主环境页可装）
-//   - 原生 PE   → Ghidra headless（异步执行，见 ghidra.go）
+//   - 原生 PE/ELF → Ghidra headless（异步执行，见 ghidra.go）
 // 样本只读，绝不执行；输出目录随任务目录一起删除/归档。
 
 import (
@@ -203,7 +203,7 @@ func (s *Server) decompileEngineFor(sample *db.ReverseSample, requested string) 
 		return "asar", nil
 	case sample.Kind == "apk" || sample.Kind == "jar":
 		return "jadx", nil
-	case sample.Kind == "pe":
+	case sample.Kind == "pe" || sample.Kind == "elf":
 		return "ghidra", nil
 	default:
 		return "", fmt.Errorf("样本类型 %s 暂不支持反编译", sample.Kind)
@@ -255,7 +255,7 @@ func decompileInstallHint(engine string) string {
 	case "jadx":
 		return "在「宿主环境」页安装 jadx（移动端逆向分类）。"
 	case "ghidra":
-		return "原生 PE 伪代码反编译需要 Ghidra（约 1GB）：解压到 /opt/ghidra 并把 support/analyzeHeadless 加入 PATH，或设置 GHIDRA_HOME；「宿主环境」页可查看检测状态。"
+		return "原生 PE/ELF 伪代码反编译需要 Ghidra（约 1GB）：解压到 /opt/ghidra 并把 support/analyzeHeadless 加入 PATH，或设置 GHIDRA_HOME；「宿主环境」页可查看检测状态。"
 	}
 	return ""
 }

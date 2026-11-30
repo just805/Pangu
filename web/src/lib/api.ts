@@ -960,6 +960,20 @@ export const api = {
     }
     return data;
   },
+  reverseSandboxRun: async (taskId: string, sampleId: number) => {
+    const token = getToken();
+    const r = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/reverse/samples/${sampleId}/sandbox`, {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    const data = (await r.json().catch(() => ({}))) as { sample?: ReverseSample; status?: string; error?: string };
+    if (!r.ok) throw new Error(data.error || `沙箱执行失败: ${r.status}`);
+    return data;
+  },
   reverseDecompiled: (taskId: string, sampleId: number) =>
     get<ReverseDecompiled>(`/tasks/${encodeURIComponent(taskId)}/reverse/samples/${sampleId}/decompiled`),
   reverseDecompiledFile: async (taskId: string, sampleId: number, path: string) => {

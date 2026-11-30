@@ -2,13 +2,14 @@
 
 import * as React from "react";
 
-import { Code2, Cpu, Download, FileSearch, RefreshCw, RotateCw, ShieldAlert, Trash2, Upload } from "lucide-react";
+import { Code2, Cpu, Download, FileSearch, Play, RefreshCw, RotateCw, ShieldAlert, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
 import type { ReverseDecompiled, ReverseSample, ReverseSampleDetail } from "@/lib/types";
@@ -54,6 +55,13 @@ const decompileStatusCN: Record<string, string> = {
   failed: "反编译失败",
 };
 
+// 沙箱受控执行（动态分析）状态。
+const sandboxStatusCN: Record<string, string> = {
+  running: "沙箱执行中",
+  done: "沙箱已执行",
+  failed: "沙箱执行失败",
+};
+
 const ruleCN: Record<string, string> = {
   private_key: "私钥",
   aws_access_key: "AWS Access Key",
@@ -85,6 +93,15 @@ function maskValue(s: string): string {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
+// 反编译引擎：auto 按样本类型自动选；其余为显式指定（服务端会校验并探测工具是否安装）。
+const engineOptions: { value: string; label: string }[] = [
+  { value: "auto", label: "自动选择引擎" },
+  { value: "ilspy", label: "ILSpy（.NET）" },
+  { value: "asar", label: "Electron asar" },
+  { value: "jadx", label: "JADX（APK/JAR）" },
+  { value: "ghidra", label: "Ghidra（PE/ELF）" },
+];
+
 export function ReverseTab({ taskId }: { taskId: string }) {
   const [samples, setSamples] = React.useState<ReverseSample[]>([]);
   const [detail, setDetail] = React.useState<ReverseSampleDetail | null>(null);
@@ -97,6 +114,8 @@ export function ReverseTab({ taskId }: { taskId: string }) {
   const [showPlain, setShowPlain] = React.useState(false);
   const [decompiled, setDecompiled] = React.useState<ReverseDecompiled | null>(null);
   const [decompiling, setDecompiling] = React.useState(false);
+  const [sandboxing, setSandboxing] = React.useState(false);
+  const [engine, setEngine] = React.useState("auto");
   const [selectedFile, setSelectedFile] = React.useState<string | null>(null);
   const [fileContent, setFileContent] = React.useState("");
   const [fileLoading, setFileLoading] = React.useState(false);
@@ -327,6 +346,37 @@ export function ReverseTab({ taskId }: { taskId: string }) {
     }
   };
 
+  // 沙箱执行是异步的：状态为 running 时定时刷新样本，直到完成/失败。
+  React.useEffect(() => {
+    if (detail?.sample.sandbox_status !== "running" || !selectedId) return;
+    let cancelled = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const d = await api.reverseSample(taskId, selectedId);
+        if (cancelled) return;
+        setDetail(d);
+        setSamples(await api.reverseSamples(taskId));
+        const st = d.sample.sandbox_status;
+        if (st !== "running") {
+          window.clearInterval(timer);
+          if (st === "done") {
+            toast.success("沙箱执行完成，已采集动态行为");
+          } else if (st === "failed") {
+            toast.error(d.sample.sandbox_error || "沙箱执行失败");
+          }
+        }
+      } catch {
+        /* 轮询失败保持现状，用户可手动刷新 */
+      }
+    };
+    timer = window.setInterval(tick, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [detail?.sample.sandbox_status, selectedId, taskId]);
+
   const reanalyze = async () => {
     if (!selectedId) return;
     setBusy(true);
@@ -347,7 +397,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
     if (!selectedId) return;
     setDecompiling(true);
     try {
-      const res = await api.reverseDecompile(taskId, selectedId);
+      const res = await api.reverseDecompile(taskId, selectedId, engine);
       if (res.error) {
         toast.error(res.error);
       } else if (res.status === "running" || res.sample?.decompile_status === "running") {
@@ -362,6 +412,24 @@ export function ReverseTab({ taskId }: { taskId: string }) {
       toast.error(e instanceof Error ? e.message : "反编译失败");
     } finally {
       setDecompiling(false);
+    }
+  };
+
+  const runSandbox = async () => {
+    if (!selectedId) return;
+    if (!window.confirm("将在 Docker 隔离沙箱内真实执行该样本（断网、只读样本、资源受限、超时终止）。\n仅对已获授权测试的样本来执行，继续？")) return;
+    setSandboxing(true);
+    try {
+      const res = await api.reverseSandboxRun(taskId, selectedId);
+      setDetail(await api.reverseSample(taskId, selectedId));
+      setSamples(await api.reverseSamples(taskId));
+      if (res.status === "running") {
+        toast.info("已开始在沙箱内执行，完成后会自动刷新。");
+      }
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "沙箱执行失败");
+    } finally {
+      setSandboxing(false);
     }
   };
 
@@ -388,6 +456,14 @@ export function ReverseTab({ taskId }: { taskId: string }) {
   const meta = detail?.sample.metadata;
   const secrets = detail?.secrets ?? [];
   const decompileRunning = detail?.sample.decompile_status === "running" || decompiled?.status === "running";
+  const sandboxRunning = detail?.sample.sandbox_status === "running";
+  const sandboxResult = detail?.sample.sandbox_result;
+  const canSandbox = detail?.sample.kind === "elf";
+  // 沙箱产物下载：同源 cookie 认证，path 为产物目录内相对路径。
+  const sandboxArtifactHref = (path: string) =>
+    detail
+      ? `/api/tasks/${encodeURIComponent(taskId)}/reverse/samples/${detail.sample.id}/sandbox/artifact?path=${encodeURIComponent(path)}`
+      : "#";
 
   return (
     <div className="flex flex-col gap-3">
@@ -397,7 +473,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
           逆向分析
         </div>
         <Badge variant="secondary">样本 {samples.length}</Badge>
-        <Badge variant="outline">仅静态分析 · 不执行样本</Badge>
+        <Badge variant="outline">静态分析 · 可选沙箱执行</Badge>
         <div className="ml-auto flex items-center gap-2">
           <input ref={fileRef} type="file" className="hidden" onChange={onUpload} />
           <Button size="sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
@@ -434,7 +510,8 @@ export function ReverseTab({ taskId }: { taskId: string }) {
             <p className="font-medium text-sm">还没有上传客户端/二进制样本</p>
             <p className="max-w-lg text-muted-foreground text-xs">
               上传 exe/dll/elf/apk/jar/asar 等样本（单样本 ≤512MB）后，平台会做静态 triage（文件头、节区、熵、导入表、签名、
-              .NET/加壳识别）并扫描硬编码凭据。大文件自动分片上传，Cloudflare 下也可用；样本只读，绝不执行。
+              .NET/加壳识别）并扫描硬编码凭据。大文件自动分片上传，Cloudflare 下也可用；样本默认只读，
+              需要动态行为证据时可在隔离沙箱内显式执行（仅 ELF，断网、资源受限）。
             </p>
             <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
               <Upload className="size-3.5" />
@@ -491,9 +568,31 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                 </CardTitle>
                 {detail ? (
                   <>
+                    <Select value={engine} onValueChange={setEngine}>
+                      <SelectTrigger size="sm" className="w-36" title="反编译引擎">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {engineOptions.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <Button size="sm" variant="outline" onClick={decompile} disabled={decompiling || decompileRunning}>
                       <Code2 className={cn("size-3.5", (decompiling || decompileRunning) && "animate-pulse")} />
                       {decompiling || decompileRunning ? "反编译中…" : "反编译"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={runSandbox}
+                      disabled={sandboxing || sandboxRunning || !canSandbox}
+                      title={canSandbox ? "在隔离沙箱内真实执行样本（断网/限资源）" : "当前仅支持执行 ELF 样本"}
+                    >
+                      <Play className={cn("size-3.5", (sandboxing || sandboxRunning) && "animate-pulse")} />
+                      {sandboxing || sandboxRunning ? "执行中…" : "沙箱执行"}
                     </Button>
                     <Button
                       size="sm"
@@ -528,6 +627,11 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                         {decompileStatusCN[detail.sample.decompile_status] ?? detail.sample.decompile_status}
                       </Badge>
                     ) : null}
+                    {detail.sample.sandbox_status ? (
+                      <Badge variant="outline">
+                        {sandboxStatusCN[detail.sample.sandbox_status] ?? detail.sample.sandbox_status}
+                      </Badge>
+                    ) : null}
                     {meta?.dotnet ? <Badge variant="outline">.NET/CLR</Badge> : null}
                     {meta?.signed ? <Badge variant="outline">已签名</Badge> : null}
                     {meta?.packer ? (
@@ -553,6 +657,34 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                   ) : null}
                   {meta?.pdb ? (
                     <p className="break-all text-muted-foreground text-xs">PDB：{meta.pdb}</p>
+                  ) : null}
+                  {meta?.interpreter ? (
+                    <p className="break-all text-muted-foreground text-xs">解释器：{meta.interpreter}</p>
+                  ) : null}
+                  {meta?.signature ? (
+                    <p className="break-all text-muted-foreground text-xs">
+                      签名：{meta.signature.signers?.join(" ; ") || "(未解析)"}
+                      {meta.signature.expired ? "（证书已过期，未校验时间戳）" : ""}
+                      {meta.signature.self_signed ? "（自签）" : ""}
+                    </p>
+                  ) : null}
+                  {meta?.package ? (
+                    <p className="break-all text-muted-foreground text-xs">包名：{meta.package}</p>
+                  ) : null}
+                  {meta?.main_class ? (
+                    <p className="break-all text-muted-foreground text-xs">主类：{meta.main_class}</p>
+                  ) : null}
+                  {meta?.min_sdk || meta?.target_sdk ? (
+                    <p className="text-muted-foreground text-xs">
+                      SDK：min {meta.min_sdk || "-"} / target {meta.target_sdk || "-"}
+                    </p>
+                  ) : null}
+                  {meta?.debuggable || meta?.cleartext_traffic ? (
+                    <p className="text-destructive text-xs">
+                      {meta.debuggable ? "可调试" : ""}
+                      {meta.debuggable && meta.cleartext_traffic ? " · " : ""}
+                      {meta.cleartext_traffic ? "允许明文流量" : ""}
+                    </p>
                   ) : null}
                   {meta?.note ? <p className="text-muted-foreground text-xs">{meta.note}</p> : null}
 
@@ -611,6 +743,48 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                             {meta.urls.slice(0, 20).map((u) => (
                               <li key={u} className="break-all font-mono text-muted-foreground">
                                 {u}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.exports?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">导出表（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-wrap gap-1 text-xs">
+                            {meta.exports.slice(0, 30).map((e) => (
+                              <li key={e} className="break-all font-mono text-muted-foreground">
+                                {e}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.permissions?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">申请权限（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.permissions.slice(0, 20).map((perm) => (
+                              <li key={perm} className="break-all font-mono text-muted-foreground">
+                                {perm}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.exported_components?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">导出组件（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.exported_components.slice(0, 20).map((c) => (
+                              <li key={c} className="break-all font-mono text-muted-foreground">
+                                {c}
                               </li>
                             ))}
                           </ul>
@@ -746,10 +920,85 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                     ) : (
                       <p className="text-muted-foreground text-xs">
                         {decompileRunning
-                          ? "Ghidra 正在后台反编译（原生 PE 通常需要数分钟），完成后会自动刷新。"
+                          ? "Ghidra 正在后台反编译（原生 PE/ELF 通常需要数分钟），完成后会自动刷新。"
                           : detail.sample.decompile_status === "done"
                             ? "未找到可展示的文本产物。"
-                            : "点击右上角「反编译」生成源码/伪代码；.NET 需 ILSpy，Electron 需 asar，APK/JAR 需 jadx，原生 PE 需 Ghidra（异步执行）。"}
+                            : "点击右上角「反编译」生成源码/伪代码；.NET 需 ILSpy，Electron 需 asar，APK/JAR 需 jadx，原生 PE/ELF 需 Ghidra（异步执行）。"}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="border-t pt-3">
+                    <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-xs">沙箱执行（动态分析）</p>
+                      {detail.sample.sandbox_status ? (
+                        <Badge variant="outline">
+                          {sandboxStatusCN[detail.sample.sandbox_status] ?? detail.sample.sandbox_status}
+                        </Badge>
+                      ) : null}
+                      {sandboxResult?.trace_available ? <Badge variant="secondary">含系统调用轨迹</Badge> : null}
+                      <span className="ml-auto text-[10px] text-muted-foreground">断网 · 只读样本 · 超时终止</span>
+                    </div>
+                    {detail.sample.sandbox_error ? (
+                      <p className="text-destructive text-xs">{detail.sample.sandbox_error}</p>
+                    ) : null}
+                    {sandboxResult?.image && (detail.sample.sandbox_status === "done" || detail.sample.sandbox_status === "failed") ? (
+                      <div className="flex flex-col gap-2">
+                        <div className="grid gap-2 text-xs sm:grid-cols-3">
+                          <Info
+                            label="退出码"
+                            value={sandboxResult.timed_out ? "超时终止" : String(sandboxResult.exit_code ?? "-")}
+                          />
+                          <Info label="分析镜像" value={sandboxResult.image} />
+                          <Info label="产物文件" value={`${sandboxResult.files?.length ?? 0} 个`} />
+                        </div>
+                        {sandboxResult.files?.length ? (
+                          <ArtifactLinks label="产物文件（可下载）" paths={sandboxResult.files} hrefFor={sandboxArtifactHref} />
+                        ) : null}
+                        {sandboxResult.dropped_files?.length ? (
+                          <ArtifactLinks
+                            label="运行期落盘文件（可下载）"
+                            paths={sandboxResult.dropped_files}
+                            hrefFor={(p) => sandboxArtifactHref(`files/${p}`)}
+                          />
+                        ) : null}
+                        {sandboxResult.notice ? (
+                          <p className="text-muted-foreground text-xs">{sandboxResult.notice}</p>
+                        ) : null}
+                        {sandboxResult.stdout ? (
+                          <div>
+                            <p className="mb-1 font-medium text-xs">标准输出</p>
+                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 text-[11px]">
+                              {sandboxResult.stdout}
+                            </pre>
+                          </div>
+                        ) : null}
+                        {sandboxResult.stderr ? (
+                          <div>
+                            <p className="mb-1 font-medium text-xs">标准错误</p>
+                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/20 p-2 text-[11px] text-destructive">
+                              {sandboxResult.stderr}
+                            </pre>
+                          </div>
+                        ) : null}
+                        {sandboxResult.trace_log ? (
+                          <div>
+                            <p className="mb-1 font-medium text-xs">系统调用轨迹（strace）</p>
+                            <ScrollArea className="max-h-52 rounded-md border bg-muted/20 p-2">
+                              <pre className="whitespace-pre-wrap break-all text-[11px]">{sandboxResult.trace_log}</pre>
+                            </ScrollArea>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : sandboxRunning ? (
+                      <p className="text-muted-foreground text-xs">沙箱正在执行（断网、限时），完成后自动刷新。</p>
+                    ) : detail.sample.sandbox_status === "failed" ? (
+                      <p className="text-muted-foreground text-xs">沙箱执行失败，详见上方错误信息。</p>
+                    ) : (
+                      <p className="text-muted-foreground text-xs">
+                        {canSandbox
+                          ? "尚未执行。点击「沙箱执行」在隔离容器内真实运行样本，采集文件/进程/网络行为；未配置分析镜像时服务端会明确提示。"
+                          : "仅 ELF 样本可在受控沙箱中真实执行；PE/APK 等需要对应平台镜像，暂不支持。"}
                       </p>
                     )}
                   </div>
@@ -769,6 +1018,36 @@ function Info({ label, value }: { label: string; value?: string }) {
       <div className="text-[10px] text-muted-foreground">{label}</div>
       <div className="truncate font-medium text-xs" title={value}>
         {value || "—"}
+      </div>
+    </div>
+  );
+}
+
+// 沙箱产物下载链接组（产物文件 / 运行期落盘文件）。
+function ArtifactLinks({
+  label,
+  paths,
+  hrefFor,
+}: {
+  label: string;
+  paths: string[];
+  hrefFor: (path: string) => string;
+}) {
+  return (
+    <div className="rounded-md border px-2.5 py-1.5">
+      <div className="text-[10px] text-muted-foreground">{label}</div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 pt-0.5">
+        {paths.map((p) => (
+          <a
+            key={p}
+            href={hrefFor(p)}
+            download
+            className="max-w-full truncate font-mono text-[11px] underline-offset-2 hover:underline"
+            title={p}
+          >
+            {p}
+          </a>
+        ))}
       </div>
     </div>
   );

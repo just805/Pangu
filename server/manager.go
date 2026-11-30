@@ -760,6 +760,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.nucleiDir = vulnintel.TemplatesDir(m.dir)
 	agent.SetVulnIntelStore(m.vulnintel)
 	agent.SetNucleiTemplatesDir(m.nucleiDir)
+	// 逆向样本工具组：planner/worker 读取本任务样本 triage、凭据候选与反编译产物。
+	m.wireReverseAccess()
 	if pg.GetBool(settingVulnIntelOn, true) {
 		go m.runVulnIntelSync()
 		// 近期高危快通道：独立 goroutine + 独立锁，不被主同步的 30 分钟一轮拖住。

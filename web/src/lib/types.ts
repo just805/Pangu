@@ -564,6 +564,12 @@ export interface ReverseImportGroup {
   funcs: string[];
 }
 
+export interface ReverseSignature {
+  signers?: string[];
+  expired?: boolean;
+  self_signed?: boolean;
+}
+
 export interface ReverseMeta {
   format?: string;
   machine?: string;
@@ -576,11 +582,22 @@ export interface ReverseMeta {
   signed?: boolean;
   packer?: string;
   pdb?: string;
+  interpreter?: string;
+  signature?: ReverseSignature;
   mitigations?: string[];
   sections?: ReverseSection[];
   imports?: ReverseImportGroup[];
+  exports?: string[];
   urls?: string[];
   domains?: string[];
+  package?: string;
+  permissions?: string[];
+  exported_components?: string[];
+  min_sdk?: string;
+  target_sdk?: string;
+  debuggable?: boolean;
+  cleartext_traffic?: boolean;
+  main_class?: string;
   strings_top?: string[];
   string_count?: number;
   secret_count?: number;
@@ -616,6 +633,24 @@ export interface ReverseSample {
   created_at: string;
   analyzed_at?: string;
   secret_count: number;
+  sandbox_status?: "running" | "done" | "failed" | string;
+  sandbox_error?: string;
+  sandbox_result?: ReverseSandboxResult;
+  sandboxed_at?: string;
+}
+
+export interface ReverseSandboxResult {
+  image?: string;
+  exit_code?: number;
+  timed_out?: boolean;
+  trace_available?: boolean;
+  stdout?: string;
+  stderr?: string;
+  trace_log?: string;
+  files?: string[];
+  // 样本运行期在 /tmp 落盘的文件（相对产物目录 files/ 的路径）。
+  dropped_files?: string[];
+  notice?: string;
 }
 
 export interface ReverseSampleDetail {
