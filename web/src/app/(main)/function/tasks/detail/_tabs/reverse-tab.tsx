@@ -170,7 +170,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
           if (d.sample.status === "analyzed") {
             toast.success(`分析完成：${d.secrets.length} 条敏感信息候选`);
           } else {
-            toast.error(d.sample.error || "样本分析失败");
+            toast.error(d.sample.error ?? "样本分析失败");
           }
           void loadDecompiled(sampleId);
           return;
@@ -210,6 +210,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
     [taskId, selectedId, loadDecompiled, pollSample],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在切换任务时重置；load 依赖 selectedId，纳入依赖会自触发循环
   React.useEffect(() => {
     setSamples([]);
     setDetail(null);
@@ -238,7 +239,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
             const first = dec.files.find((f) => f.text);
             if (first) void openFile(selectedId, first.path);
           } else if (dec.status === "failed") {
-            toast.error(dec.error || "反编译失败");
+            toast.error(dec.error ?? "反编译失败");
           }
         }
       } catch {
@@ -363,7 +364,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
           if (st === "done") {
             toast.success("沙箱执行完成，已采集动态行为");
           } else if (st === "failed") {
-            toast.error(d.sample.sandbox_error || "沙箱执行失败");
+            toast.error(d.sample.sandbox_error ?? "沙箱执行失败");
           }
         }
       } catch {
@@ -676,7 +677,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                   ) : null}
                   {meta?.min_sdk || meta?.target_sdk ? (
                     <p className="text-muted-foreground text-xs">
-                      SDK：min {meta.min_sdk || "-"} / target {meta.target_sdk || "-"}
+                      SDK：min {meta.min_sdk ?? "-"} / target {meta.target_sdk ?? "-"}
                     </p>
                   ) : null}
                   {meta?.debuggable || meta?.cleartext_traffic ? (
@@ -883,7 +884,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                       <span className="ml-auto text-[10px] text-muted-foreground">仅静态反编译 · 不执行样本</span>
                     </div>
                     {detail.sample.decompile_status === "failed" || decompiled?.error ? (
-                      <p className="text-destructive text-xs">{decompiled?.error || detail.sample.decompile_error}</p>
+                      <p className="text-destructive text-xs">{decompiled?.error ?? detail.sample.decompile_error}</p>
                     ) : null}
                     {decompiled?.files?.length ? (
                       <div className="grid gap-2 lg:grid-cols-[240px_minmax(0,1fr)]">
@@ -1017,7 +1018,7 @@ function Info({ label, value }: { label: string; value?: string }) {
     <div className="rounded-md border px-2.5 py-1.5">
       <div className="text-[10px] text-muted-foreground">{label}</div>
       <div className="truncate font-medium text-xs" title={value}>
-        {value || "—"}
+        {value ?? "—"}
       </div>
     </div>
   );

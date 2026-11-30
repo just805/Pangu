@@ -1,0 +1,244 @@
+﻿node.exe : src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:173:40 lint/nursery/useNullishCoalescing ━━━━━━━━
+━━
+所在位置 行:1 字符: 1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (src\app\(main)\...cing ━━━━━━━━━━:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+  × Use ?? instead of ||.
+  
+    171 │             toast.success(`分析完成：${d.secrets.length} 条敏感信息候选`);
+    172 │           } else {
+  > 173 │             toast.error(d.sample.error || "样本分析失败");
+        │                                        ^^
+    174 │           }
+    175 │           void loadDecompiled(sampleId);
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:213:9 lint/correctness/useExhaustiveDependencies  FIXABLE  ━
+━━━━━━━━━
+
+  × This hook does not specify its dependency on load.
+  
+    211 │   );
+    212 │ 
+  > 213 │   React.useEffect(() => {
+        │         ^^^^^^^^^
+    214 │     setSamples([]);
+    215 │     setDetail(null);
+  
+  i This dependency is being used here, but is not specified in the hook dependency list.
+  
+    218 │     setSelectedFile(null);
+    219 │     setFileContent("");
+  > 220 │     void load(null);
+        │          ^^^^
+    221 │     // eslint-disable-next-line react-hooks/exhaustive-deps
+    222 │   }, [taskId]);
+  
+  i React relies on hook dependencies to determine when to re-compute Effects.
+    Failing to specify dependencies can result in Effects not updating correctly when state changes.
+    These "stale closures" are a common source of surprising bugs.
+  
+  i Unsafe fix: Add the missing dependency load to the list.
+  
+    222 │ ··},·[taskId,·load]);
+        │             ++++++   
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:213:9 lint/correctness/useExhaustiveDependencies  FIXABLE  ━
+━━━━━━━━━
+
+  × This hook specifies more dependencies than necessary: taskId.
+  
+    211 │   );
+    212 │ 
+  > 213 │   React.useEffect(() => {
+        │         ^^^^^^^^^
+    214 │     setSamples([]);
+    215 │     setDetail(null);
+  
+  i Outer scope values aren't valid dependencies because mutating them doesn't re-render the component.
+  
+    220 │     void load(null);
+    221 │     // eslint-disable-next-line react-hooks/exhaustive-deps
+  > 222 │   }, [taskId]);
+        │       ^^^^^^
+    223 │ 
+    224 │   // 原生 PE 的 Ghidra 反编译是异步的：状态为 running 时定时轮询，直到完成/失败。
+  
+  i React relies on hook dependencies to determine when to re-compute Effects.
+    Specifying more dependencies than required can lead to unnecessary re-rendering
+    and degraded performance.
+  
+  i Unsafe fix: Remove the extra dependencies from the list.
+  
+    222 │ ··},·[taskId]);
+        │       ------   
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:241:35 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    239 │             if (first) void openFile(selectedId, first.path);
+    240 │           } else if (dec.status === "failed") {
+  > 241 │             toast.error(dec.error || "反编译失败");
+        │                                   ^^
+    242 │           }
+    243 │         }
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:366:48 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    364 │             toast.success("沙箱执行完成，已采集动态行为");
+    365 │           } else if (st === "failed") {
+  > 366 │             toast.error(d.sample.sandbox_error || "沙箱执行失败");
+        │                                                ^^
+    367 │           }
+    368 │         }
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:679:45 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    677 │                   {meta?.min_sdk || meta?.target_sdk ? (
+    678 │                     <p className="text-muted-foreground text-xs">
+  > 679 │                       SDK：min {meta.min_sdk || "-"} / target {meta.target_sdk || "-"}
+        │                                              ^^
+    680 │                     </p>
+    681 │                   ) : null}
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:679:79 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    677 │                   {meta?.min_sdk || meta?.target_sdk ? (
+    678 │                     <p className="text-muted-foreground text-xs">
+  > 679 │                       SDK：min {meta.min_sdk || "-"} / target {meta.target_sdk || "-"}
+        │                                                                                ^^
+    680 │                     </p>
+    681 │                   ) : null}
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:886:82 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    884 │                     </div>
+    885 │                     {detail.sample.decompile_status === "failed" || decompiled?.error ? (
+  > 886 │                       <p className="text-destructive text-xs">{decompiled?.error || detail.sample.decompile_e
+rror}</p>
+        │                                                                                  ^^
+    887 │                     ) : null}
+    888 │                     {decompiled?.files?.length ? (
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+src\app\(main)\function\tasks\detail\_tabs\reverse-tab.tsx:1020:16 lint/nursery/useNullishCoalescing ━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    1018 │       <div className="text-[10px] text-muted-foreground">{label}</div>
+    1019 │       <div className="truncate font-medium text-xs" title={value}>
+  > 1020 │         {value || "—"}
+         │                ^^
+    1021 │       </div>
+    1022 │     </div>
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+Checked 3 files in 505ms. No fixes applied.
+Found 10 errors.
+  
+
+src\lib\api.ts:974:43 lint/nursery/useNullishCoalescing ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Use ?? instead of ||.
+  
+    972 │     });
+    973 │     const data = (await r.json().catch(() => ({}))) as { sample?: ReverseSample; status?: string; error?: str
+ing };
+  > 974 │     if (!r.ok) throw new Error(data.error || `沙箱执行失败: ${r.status}`);
+        │                                           ^^
+    975 │     return data;
+    976 │   },
+  
+  i The || operator checks for all falsy values (including 0, '', and false), while ?? only checks for null and undefin
+ed.
+  
+  i This rule is still being actively worked on, so it may be missing features or have rough edges. Visit https://githu
+b.com/biomejs/biome/issues/8043 for more information or to report possible bugs.
+  
+  i This rule belongs to the nursery group, which means it is not yet stable and may change in the future. Visit https:
+//biomejs.dev/linter/#nursery for more information.
+  
+
+lint ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while running checks.
+  
+

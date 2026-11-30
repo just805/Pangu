@@ -971,7 +971,7 @@ export const api = {
       body: "{}",
     });
     const data = (await r.json().catch(() => ({}))) as { sample?: ReverseSample; status?: string; error?: string };
-    if (!r.ok) throw new Error(data.error || `沙箱执行失败: ${r.status}`);
+    if (!r.ok) throw new Error(data.error ?? `沙箱执行失败: ${r.status}`);
     return data;
   },
   reverseDecompiled: (taskId: string, sampleId: number) =>
