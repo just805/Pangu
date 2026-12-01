@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-01
+
+### 新增（APK 深度静态 triage）
+- **dex 字符串表扫描**：解压 `classes*.dex` 并解析 `string_ids`（uleb128 + MUTF-8），
+  APK 的硬编码 URL/域名/密钥/接口不再因 ZIP 压缩而漏检；结果与原始字节扫描
+  去重合并，凭据候选同步入库。
+- **APK Signing Block v2/v3**：直接解析签名块取首张证书，输出 Subject、SHA-256
+  指纹、自签/过期与命中的签名方案（v1/v2/v3），不再只依赖 v1 的 META-INF 证书。
+- **Manifest 深挖**：补充 `sharedUserId`、`allowBackup`、`networkSecurityConfig`
+  （资源引用标记）、provider `authorities`、intent-filter 的 action/data；
+  AXML 属性解析支持资源引用类型。
+
+### 修复
+- APK/ZIP 的 `strings_top` 此前被 ZIP 条目名填充，误导为「值得关注的字符串」；
+  条目名改放独立的 `file_entries`，`strings_top` 只保留真实字符串线索。
+
+### 变更（前端）
+- 逆向样本页展示签名方案与证书指纹、共享 UID、allowBackup、网络安全配置、
+  dex 字符串数，以及 Provider authorities / Intent actions / Intent data / 包内文件。
+
 ## [0.1.37] - 2026-11-30
 
 > 补发版本：v0.1.36 的发布产物不含以下两个修复，功能无差异，仅为保持发布物与
