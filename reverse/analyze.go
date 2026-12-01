@@ -42,6 +42,9 @@ type Signature struct {
 	Signers    []string `json:"signers,omitempty"`
 	Expired    bool     `json:"expired,omitempty"`
 	SelfSigned bool     `json:"self_signed,omitempty"`
+	// Schemes 命中的签名方案（APK：v1/v2/v3）；SHA256 是叶子证书 DER 的指纹。
+	Schemes []string `json:"schemes,omitempty"`
+	SHA256  string   `json:"sha256,omitempty"`
 }
 
 type Meta struct {
@@ -77,6 +80,17 @@ type Meta struct {
 	Debuggable         bool     `json:"debuggable,omitempty"`
 	Cleartext          bool     `json:"cleartext_traffic,omitempty"`
 	MainClass          string   `json:"main_class,omitempty"`
+	// FileEntries 是 ZIP 条目名（此前误塞进 StringsTop，已分离）；DexStrings 是
+	// 从 classes*.dex 字符串表抽取的条数。
+	FileEntries []string `json:"file_entries,omitempty"`
+	DexStrings  int      `json:"dex_strings,omitempty"`
+	// 以下为 AndroidManifest 的安全相关开关与组件细节。
+	SharedUserID          string   `json:"shared_user_id,omitempty"`
+	AllowBackup           string   `json:"allow_backup,omitempty"`
+	NetworkSecurityConfig string   `json:"network_security_config,omitempty"`
+	ProviderAuthorities   []string `json:"provider_authorities,omitempty"`
+	IntentActions         []string `json:"intent_actions,omitempty"`
+	IntentData            []string `json:"intent_data,omitempty"`
 }
 
 // Result 是一次静态分析的结果。
@@ -131,7 +145,13 @@ func Analyze(path, originalName string) (*Result, error) {
 	case isWASM(data):
 		res.Kind = fillWASM(data, &res.Meta)
 	case isZIP(data):
-		res.Kind = fillZIP(data, &res.Meta)
+		var extra []Secret
+		res.Kind, extra = fillZIP(data, &res.Meta)
+		if len(extra) > 0 {
+			// APK 的 dex 字符串扫描结果与原始字节扫描合并去重。
+			res.Secrets = mergeSecretLists(res.Secrets, extra)
+			res.Meta.SecretCount = len(res.Secrets)
+		}
 	case isASAR(originalName, data):
 		res.Kind = "electron-asar"
 		res.Meta.Format = "Electron ASAR"
@@ -381,12 +401,12 @@ func shortELFMachine(s string) string {
 	return s
 }
 
-func fillZIP(data []byte, m *Meta) string {
+func fillZIP(data []byte, m *Meta) (string, []Secret) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		m.Format = "ZIP (解析失败)"
 		m.Note = err.Error()
-		return "zip"
+		return "zip", nil
 	}
 	kind := "zip"
 	var names []string
@@ -402,6 +422,9 @@ func fillZIP(data []byte, m *Meta) string {
 			break
 		}
 	}
+	// 条目名属于包结构，不是「值得关注的字符串」，单独放 FileEntries。
+	m.FileEntries = names
+	var extra []Secret
 	switch kind {
 	case "apk":
 		m.Format = "Android APK"
@@ -413,21 +436,41 @@ func fillZIP(data []byte, m *Meta) string {
 			m.TargetSDK = am.TargetSDK
 			m.Debuggable = am.Debuggable
 			m.Cleartext = am.Cleartext
-			m.Note = "已解析二进制 AndroidManifest（包名/权限/导出组件）；实现细节用 jadx 反编译。签名仅识别 v1（META-INF）证书，v2/v3 需 apksigner。"
+			m.SharedUserID = am.SharedUserID
+			m.AllowBackup = am.AllowBackup
+			m.NetworkSecurityConfig = am.NetworkSecurityConfig
+			m.ProviderAuthorities = am.Authorities
+			m.IntentActions = am.Actions
+			m.IntentData = am.DataSchemes
+			m.Note = "已解析二进制 AndroidManifest（包名/权限/组件/安全开关）；dex 字符串表已纳入 URL/域名/凭据扫描；签名识别 v1/v2/v3。实现细节用 jadx 反编译。"
 		} else {
 			m.Note = "检测到 APK，但 AndroidManifest 解析失败（可能已加固/非常规布局）；用 jadx/apktool 处理。"
 		}
-		m.Signature = zipSignature(zr)
+		// 签名：优先 v2/v3 Signing Block，失败回退 v1（META-INF）。
+		if sig, _ := apkSignatureInfo(data); sig != nil {
+			m.Signature = sig
+			m.Signed = true
+		} else if sig := zipSignature(zr); sig != nil {
+			sig.Schemes = []string{"v1"}
+			m.Signature = sig
+			m.Signed = true
+		}
+		// dex 字符串在 ZIP 内是压缩的，必须解压后再扫。
+		text, dexCount := dexStrings(zr)
+		m.DexStrings = dexCount
+		extra = mergeAPKDexFindings(text, m)
 	case "jar":
 		m.Format = "Java JAR"
 		m.MainClass = jarMainClass(readZipFile(zr, "META-INF/MANIFEST.MF", 1<<20))
-		m.Signature = zipSignature(zr)
+		if sig := zipSignature(zr); sig != nil {
+			m.Signature = sig
+			m.Signed = true
+		}
 		m.Note = "检测到 JAR；可直接用 jadx 反编译，签名信息见上。"
 	default:
 		m.Format = "ZIP"
 	}
-	m.StringsTop = append(m.StringsTop, names...)
-	return kind
+	return kind, extra
 }
 
 func peSectionForOffset(f *pe.File, off int64) string {

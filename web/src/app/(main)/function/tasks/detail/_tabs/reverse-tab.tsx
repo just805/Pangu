@@ -665,8 +665,15 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                   {meta?.signature ? (
                     <p className="break-all text-muted-foreground text-xs">
                       签名：{meta.signature.signers?.join(" ; ") || "(未解析)"}
+                      {meta.signature.schemes?.length ? `（方案 ${meta.signature.schemes.join("/")}）` : ""}
                       {meta.signature.expired ? "（证书已过期，未校验时间戳）" : ""}
                       {meta.signature.self_signed ? "（自签）" : ""}
+                      {meta.signature.sha256 ? (
+                        <span className="font-mono" title={meta.signature.sha256}>
+                          {" "}
+                          证书 SHA-256 {meta.signature.sha256.slice(0, 16)}…
+                        </span>
+                      ) : null}
                     </p>
                   ) : null}
                   {meta?.package ? (
@@ -686,6 +693,22 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                       {meta.debuggable && meta.cleartext_traffic ? " · " : ""}
                       {meta.cleartext_traffic ? "允许明文流量" : ""}
                     </p>
+                  ) : null}
+                  {meta?.shared_user_id ? (
+                    <p className="break-all text-muted-foreground text-xs">共享用户：{meta.shared_user_id}</p>
+                  ) : null}
+                  {meta?.allow_backup ? (
+                    <p className={meta.allow_backup === "true" ? "text-amber-600 text-xs" : "text-muted-foreground text-xs"}>
+                      {meta.allow_backup === "true" ? "允许备份（allowBackup=true）" : `allowBackup=${meta.allow_backup}`}
+                    </p>
+                  ) : null}
+                  {meta?.network_security_config ? (
+                    <p className="break-all text-muted-foreground text-xs">
+                      网络安全配置：{meta.network_security_config}
+                    </p>
+                  ) : null}
+                  {meta?.dex_strings ? (
+                    <p className="text-muted-foreground text-xs">dex 字符串：{meta.dex_strings}</p>
                   ) : null}
                   {meta?.note ? <p className="text-muted-foreground text-xs">{meta.note}</p> : null}
 
@@ -786,6 +809,62 @@ export function ReverseTab({ taskId }: { taskId: string }) {
                             {meta.exported_components.slice(0, 20).map((c) => (
                               <li key={c} className="break-all font-mono text-muted-foreground">
                                 {c}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.provider_authorities?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">Provider authorities（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.provider_authorities.slice(0, 10).map((a) => (
+                              <li key={a} className="break-all font-mono text-muted-foreground">
+                                {a}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.intent_actions?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">Intent actions（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.intent_actions.slice(0, 15).map((a) => (
+                              <li key={a} className="break-all font-mono text-muted-foreground">
+                                {a}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.intent_data?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">Intent data scheme/host（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.intent_data.slice(0, 15).map((d) => (
+                              <li key={d} className="break-all font-mono text-muted-foreground">
+                                {d}
+                              </li>
+                            ))}
+                          </ul>
+                        </ScrollArea>
+                      </div>
+                    ) : null}
+                    {meta?.file_entries?.length ? (
+                      <div>
+                        <p className="mb-1.5 font-medium text-xs">包内文件（节选）</p>
+                        <ScrollArea className="max-h-52 rounded-md border p-2">
+                          <ul className="flex flex-col gap-1 text-xs">
+                            {meta.file_entries.slice(0, 15).map((f) => (
+                              <li key={f} className="break-all font-mono text-muted-foreground">
+                                {f}
                               </li>
                             ))}
                           </ul>

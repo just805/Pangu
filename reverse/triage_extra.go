@@ -7,11 +7,13 @@ package reverse
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"debug/macho"
 	"debug/pe"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"sort"
@@ -96,7 +98,8 @@ func parsePKCS7Certs(blob []byte) *Signature {
 			break
 		}
 	}
-	sig := &Signature{SelfSigned: bytes.Equal(leaf.RawIssuer, leaf.RawSubject)}
+	leafSum := sha256.Sum256(leaf.Raw)
+	sig := &Signature{SelfSigned: bytes.Equal(leaf.RawIssuer, leaf.RawSubject), SHA256: hex.EncodeToString(leafSum[:])}
 	if time.Now().After(leaf.NotAfter) {
 		sig.Expired = true
 	}
@@ -181,6 +184,13 @@ type androidManifest struct {
 	TargetSDK   string
 	Debuggable  bool
 	Cleartext   bool
+	// 安全相关开关与组件细节。
+	SharedUserID          string
+	AllowBackup           string // "" 表示未声明，保留 null/true/false 三态区别
+	NetworkSecurityConfig string // 资源引用（@0x...）或内联配置
+	Authorities           []string
+	Actions               []string
+	DataSchemes           []string
 }
 
 const (
@@ -189,6 +199,7 @@ const (
 	axmlTypeStartEl     = 0x0102
 	axmlTypeEndEl       = 0x0103
 
+	axmlTypeRef    = 0x01
 	axmlTypeString = 0x03
 	axmlTypeIntDec = 0x10
 	axmlTypeIntHex = 0x11
@@ -258,6 +269,9 @@ func parseAndroidManifest(raw []byte) *androidManifest {
 				if v := attrs["package"]; v != "" {
 					am.Package = truncate(v, 200)
 				}
+				if v := attrs["sharedUserId"]; v != "" {
+					am.SharedUserID = truncate(v, 160)
+				}
 			case "uses-sdk":
 				am.MinSDK = attrs["minSdkVersion"]
 				am.TargetSDK = attrs["targetSdkVersion"]
@@ -268,6 +282,36 @@ func parseAndroidManifest(raw []byte) *androidManifest {
 			case "application":
 				am.Debuggable = attrs["debuggable"] == "true"
 				am.Cleartext = attrs["usesCleartextTraffic"] == "true"
+				if v := attrs["allowBackup"]; v != "" {
+					am.AllowBackup = v
+				}
+				if v := attrs["networkSecurityConfig"]; v != "" {
+					am.NetworkSecurityConfig = truncate(v, 160)
+				}
+			case "provider":
+				// authorities 是分号分隔的授权标识列表（个别工具用逗号）。
+				for _, a := range strings.FieldsFunc(attrs["authorities"], func(r rune) bool { return r == ';' || r == ',' }) {
+					a = strings.TrimSpace(a)
+					if a != "" && len(am.Authorities) < 10 {
+						am.Authorities = append(am.Authorities, truncate(a, 160))
+					}
+				}
+			case "action":
+				if len(stack) >= 2 && stack[len(stack)-2].name == "intent-filter" {
+					if v := attrs["name"]; v != "" && len(am.Actions) < 20 {
+						am.Actions = append(am.Actions, truncate(v, 160))
+					}
+				}
+			case "data":
+				if len(stack) >= 2 && stack[len(stack)-2].name == "intent-filter" {
+					v := attrs["scheme"]
+					if v == "" {
+						v = attrs["host"]
+					}
+					if v != "" && len(am.DataSchemes) < 20 {
+						am.DataSchemes = append(am.DataSchemes, truncate(v, 120))
+					}
+				}
 			}
 		case axmlTypeEndEl:
 			if len(chunk) < 24 || len(stack) == 0 {
@@ -404,6 +448,9 @@ func parseAXMLStart(chunk []byte, pool []string) (string, map[string]string) {
 
 func axmlValue(pool []string, raw uint32, dtype byte, data uint32) string {
 	switch dtype {
+	case axmlTypeRef:
+		// 资源引用没有内联值，用 @0x<id> 表示「存在配置但内容在资源表里」。
+		return fmt.Sprintf("@0x%08x", data)
 	case axmlTypeString:
 		return poolAt(pool, data)
 	case axmlTypeBool:

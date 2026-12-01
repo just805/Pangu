@@ -42,9 +42,9 @@ func axmlPool(strs []string) []byte {
 	binary.LittleEndian.PutUint16(b[0:], 0x0001)
 	binary.LittleEndian.PutUint16(b[2:], headerSize)
 	binary.LittleEndian.PutUint32(b[4:], uint32(total))
-	binary.LittleEndian.PutUint32(b[8:], uint32(len(strs)))   // stringCount
-	binary.LittleEndian.PutUint32(b[12:], 0)                  // styleCount
-	binary.LittleEndian.PutUint32(b[16:], 0x100)              // flags: UTF-8
+	binary.LittleEndian.PutUint32(b[8:], uint32(len(strs))) // stringCount
+	binary.LittleEndian.PutUint32(b[12:], 0)                // styleCount
+	binary.LittleEndian.PutUint32(b[16:], 0x100)            // flags: UTF-8
 	binary.LittleEndian.PutUint32(b[20:], uint32(stringsStart))
 	binary.LittleEndian.PutUint32(b[24:], 0) // stylesStart
 	for _, o := range offsets {
@@ -281,5 +281,217 @@ func TestParsePKCS7Certs(t *testing.T) {
 	}
 	if sig.Expired {
 		t.Fatal("有效期内证书被误判过期")
+	}
+	if sig.SHA256 == "" {
+		t.Fatal("证书 SHA-256 指纹缺失")
+	}
+}
+
+// ───────── Manifest 安全字段 ─────────
+
+// testAttr 是构造 typed 属性的最小描述（dtype 0x03=字符串，0x01=资源引用）。
+type testAttr struct {
+	name  uint32
+	dtype byte
+	data  uint32
+}
+
+func axmlStartTyped(nameIdx uint32, attrs []testAttr) []byte {
+	body := make([]byte, 20+20*len(attrs))
+	binary.LittleEndian.PutUint32(body[4:], nameIdx)
+	binary.LittleEndian.PutUint16(body[8:], 20)
+	binary.LittleEndian.PutUint16(body[10:], 20)
+	binary.LittleEndian.PutUint16(body[12:], uint16(len(attrs)))
+	for i, a := range attrs {
+		p := 20 + i*20
+		binary.LittleEndian.PutUint32(body[p:], 0xffffffff)
+		binary.LittleEndian.PutUint32(body[p+4:], a.name)
+		binary.LittleEndian.PutUint32(body[p+8:], 0xffffffff)
+		binary.LittleEndian.PutUint16(body[p+12:], 8)
+		body[p+15] = a.dtype
+		binary.LittleEndian.PutUint32(body[p+16:], a.data)
+	}
+	return axmlChunk(0x0102, 16, body)
+}
+
+func TestParseAndroidManifestSecurityFlags(t *testing.T) {
+	strs := []string{
+		"manifest", "package", "com.example.app", "sharedUserId", "com.example.shared",
+		"application", "allowBackup", "false",
+		"networkSecurityConfig",
+		"provider", "name", "com.example.Provider", "authorities", "com.example.docs;com.example.files",
+		"intent-filter", "action", "android.intent.action.VIEW",
+		"data", "scheme", "https", "activity", "com.example.Main",
+	}
+	idx := func(s string) uint32 {
+		for i, v := range strs {
+			if v == s {
+				return uint32(i)
+			}
+		}
+		t.Fatalf("string %q not in pool", s)
+		return 0
+	}
+	raw := axmlDoc(
+		axmlPool(strs),
+		axmlStartTyped(idx("manifest"), []testAttr{
+			{idx("package"), 0x03, idx("com.example.app")},
+			{idx("sharedUserId"), 0x03, idx("com.example.shared")},
+		}),
+		axmlStartTyped(idx("application"), []testAttr{
+			{idx("allowBackup"), 0x03, idx("false")},
+			{idx("networkSecurityConfig"), 0x01, 0x7f0e0000},
+		}),
+		axmlStartTyped(idx("provider"), []testAttr{
+			{idx("name"), 0x03, idx("com.example.Provider")},
+			{idx("authorities"), 0x03, idx("com.example.docs;com.example.files")},
+		}),
+		axmlEnd(idx("provider")),
+		axmlStartTyped(idx("activity"), []testAttr{{idx("name"), 0x03, idx("com.example.Main")}}),
+		axmlStartTyped(idx("intent-filter"), nil),
+		axmlStartTyped(idx("action"), []testAttr{{idx("name"), 0x03, idx("android.intent.action.VIEW")}}),
+		axmlEnd(idx("action")),
+		axmlStartTyped(idx("data"), []testAttr{{idx("scheme"), 0x03, idx("https")}}),
+		axmlEnd(idx("data")),
+		axmlEnd(idx("intent-filter")),
+		axmlEnd(idx("activity")),
+		axmlEnd(idx("application")),
+		axmlEnd(idx("manifest")),
+	)
+	am := parseAndroidManifest(raw)
+	if am == nil {
+		t.Fatal("manifest not parsed")
+	}
+	if am.SharedUserID != "com.example.shared" {
+		t.Fatalf("shared_user_id=%q", am.SharedUserID)
+	}
+	if am.AllowBackup != "false" {
+		t.Fatalf("allowBackup=%q", am.AllowBackup)
+	}
+	if am.NetworkSecurityConfig != "@0x7f0e0000" {
+		t.Fatalf("networkSecurityConfig=%q", am.NetworkSecurityConfig)
+	}
+	if len(am.Authorities) != 2 || am.Authorities[0] != "com.example.docs" || am.Authorities[1] != "com.example.files" {
+		t.Fatalf("authorities=%v", am.Authorities)
+	}
+	if len(am.Actions) != 1 || am.Actions[0] != "android.intent.action.VIEW" {
+		t.Fatalf("actions=%v", am.Actions)
+	}
+	if len(am.DataSchemes) != 1 || am.DataSchemes[0] != "https" {
+		t.Fatalf("data schemes=%v", am.DataSchemes)
+	}
+}
+
+// ───────── dex 字符串表 ─────────
+
+// buildDex 构造最小 dex：头部 + string_ids 表 + string_data。
+func buildDex(vals []string) []byte {
+	const idsOff = 0x70
+	dataOff := idsOff + 4*len(vals)
+	var data []byte
+	ids := make([]uint32, len(vals))
+	for i, s := range vals {
+		ids[i] = uint32(dataOff + len(data))
+		data = append(data, uleb(len(s))...)
+		data = append(data, s...)
+		data = append(data, 0)
+	}
+	b := make([]byte, dataOff)
+	copy(b, "dex\n035\x00")
+	binary.LittleEndian.PutUint32(b[0x38:], uint32(len(vals)))
+	binary.LittleEndian.PutUint32(b[0x3C:], idsOff)
+	for i, id := range ids {
+		binary.LittleEndian.PutUint32(b[idsOff+4*i:], id)
+	}
+	return append(b, data...)
+}
+
+func TestParseDexStrings(t *testing.T) {
+	want := []string{
+		"https://api.example.com/v1/login",
+		"AKIAABCDEFGHIJKLMNOP",
+		"com.example.MainActivity",
+		"password=hunter2secret",
+	}
+	got := parseDexStrings(buildDex(want))
+	if len(got) != len(want) {
+		t.Fatalf("strings=%v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("strings[%d]=%q want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// ───────── APK Signing Block v2 ─────────
+
+// lp 给片段加 uint32 长度前缀。
+func lp(b []byte) []byte {
+	out := make([]byte, 4+len(b))
+	binary.LittleEndian.PutUint32(out, uint32(len(b)))
+	copy(out[4:], b)
+	return out
+}
+
+// buildAPKSigBlock 合成带 v2 签名的 Signing Block + EOCD。
+func buildAPKSigBlock(certDER []byte) []byte {
+	signedData := append(lp(lp(nil)), lp(lp(certDER))...) // digests 序列 + certificates 序列
+	signer := append(lp(signedData), lp(nil)...)          // signed_data + signatures
+	signer = append(signer, lp(nil)...)                   // public key
+	value := lp(lp(signer))                               // signers 序列（含一个 signer）
+
+	pair := make([]byte, 8+4+len(value))
+	binary.LittleEndian.PutUint64(pair, uint64(4+len(value)))
+	binary.LittleEndian.PutUint32(pair[8:], sigSchemeV2)
+	copy(pair[12:], value)
+
+	blockSize := uint64(len(pair) + 8 + 16)
+	block := make([]byte, 8+len(pair)+8+16)
+	binary.LittleEndian.PutUint64(block, blockSize)
+	copy(block[8:], pair)
+	binary.LittleEndian.PutUint64(block[8+len(pair):], blockSize)
+	copy(block[8+len(pair)+8:], []byte(apkSigMagic))
+
+	eocd := make([]byte, 22)
+	binary.LittleEndian.PutUint32(eocd, 0x06054b50)
+	binary.LittleEndian.PutUint32(eocd[16:], uint32(len(block)))
+	return append(block, eocd...)
+}
+
+func TestAPKSignatureInfo(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "pangu-apk", Organization: []string{"Pangu"}},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sig, schemes := apkSignatureInfo(buildAPKSigBlock(der))
+	if sig == nil {
+		t.Fatal("v2 签名未解析出来")
+	}
+	if len(schemes) != 1 || schemes[0] != "v2" {
+		t.Fatalf("schemes=%v", schemes)
+	}
+	if len(sig.Signers) != 1 || !strings.Contains(sig.Signers[0], "pangu-apk") {
+		t.Fatalf("signers=%v", sig.Signers)
+	}
+	if !sig.SelfSigned {
+		t.Fatal("自签证书未标记")
+	}
+	if sig.SHA256 == "" || len(sig.SHA256) != 64 {
+		t.Fatalf("sha256=%q", sig.SHA256)
+	}
+	if len(sig.Schemes) != 1 || sig.Schemes[0] != "v2" {
+		t.Fatalf("signature schemes=%v", sig.Schemes)
 	}
 }

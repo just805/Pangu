@@ -568,6 +568,8 @@ export interface ReverseSignature {
   signers?: string[];
   expired?: boolean;
   self_signed?: boolean;
+  schemes?: string[]; // APK 签名方案：v1/v2/v3
+  sha256?: string; // 叶子证书 DER 的 SHA-256 指纹
 }
 
 export interface ReverseMeta {
@@ -598,6 +600,14 @@ export interface ReverseMeta {
   debuggable?: boolean;
   cleartext_traffic?: boolean;
   main_class?: string;
+  file_entries?: string[];
+  dex_strings?: number;
+  shared_user_id?: string;
+  allow_backup?: string;
+  network_security_config?: string;
+  provider_authorities?: string[];
+  intent_actions?: string[];
+  intent_data?: string[];
   strings_top?: string[];
   string_count?: number;
   secret_count?: number;
