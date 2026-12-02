@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,11 +27,13 @@ import (
 )
 
 const (
-	decompileTimeout    = 3 * time.Minute
-	maxDecompileFiles   = 5000
-	maxDecompileBytes   = 200 << 20
-	maxDecompiledSource = 1 << 20 // 单文件读取/展示上限 1MB
-	maxDecompileSecrets = 500
+	decompileTimeout = 3 * time.Minute
+	// jadx 反编译大 APK（数百 MB、多 dex）常超过 3 分钟；异步执行并给更长预算。
+	jadxDecompileTimeout = 10 * time.Minute
+	maxDecompileFiles    = 5000
+	maxDecompileBytes    = 200 << 20
+	maxDecompiledSource  = 1 << 20 // 单文件读取/展示上限 1MB
+	maxDecompileSecrets  = 500
 )
 
 type decompileFile struct {
@@ -106,8 +109,9 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if engine == "ghidra" {
-		// Ghidra 启动 + 自动分析 + 逐函数反编译通常需要数分钟，不能占着 HTTP 连接。
+	if engine == "ghidra" || engine == "jadx" {
+		// Ghidra 启动 + 自动分析，以及 JADX 处理大 APK（多 dex）都可能需要数分钟到十几分钟，
+		// 不能占着 HTTP 连接。
 		// 立即返回 202，前端轮询 /decompiled 状态；inflight 计数由 goroutine 收尾时释放。
 		go s.m.runDecompileAsync(sample.ID, sample.StoragePath, engine, outRoot, release)
 		writeJSON(w, http.StatusAccepted, map[string]any{
@@ -120,7 +124,7 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(r.Context(), decompileTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), decompileTimeoutFor(engine))
 	defer cancel()
 	if err := runDecompileCommand(ctx, engine, sample.StoragePath, outRoot); err != nil {
 		msg := truncateError(err.Error(), 4000)
@@ -159,7 +163,7 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 }
 
 // runDecompileAsync 后台执行一次反编译并落库最终状态，结束后释放 inflight。
-// Ghidra（HTTP 入口）与 agent 触发的所有引擎都走这里，避免长时间占用请求/工具调用。
+// HTTP 入口的 Ghidra/JADX 与 agent 触发的所有引擎都走这里，避免长时间占用请求/工具调用。
 func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot string, release func()) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -167,11 +171,7 @@ func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot 
 		}
 		release()
 	}()
-	timeout := decompileTimeout
-	if engine == "ghidra" {
-		timeout = ghidraDecompileTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), decompileTimeoutFor(engine))
 	defer cancel()
 	if err := runDecompileCommand(ctx, engine, samplePath, outRoot); err != nil {
 		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, truncateError(err.Error(), 4000))
@@ -186,11 +186,23 @@ func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot 
 		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "反编译命令执行成功但没有产出文件")
 		return
 	}
-	// 反编译本身可能耗尽 20 分钟预算，扫描单独给一个短超时。
+	// 反编译本身可能耗尽整段预算，扫描单独给一个短超时。
 	scanCtx, cancelScan := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancelScan()
 	m.scanDecompiledSecrets(scanCtx, &db.ReverseSample{ID: sampleID}, outRoot, files)
 	_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "done", outRoot, "")
+}
+
+// decompileTimeoutFor 返回单次反编译的时间预算：Ghidra 与 JADX 大样本需要更长。
+func decompileTimeoutFor(engine string) time.Duration {
+	switch engine {
+	case "ghidra":
+		return ghidraDecompileTimeout
+	case "jadx":
+		return jadxDecompileTimeout
+	default:
+		return decompileTimeout
+	}
 }
 
 func mustReverseSample(pg *db.DB, id int64, fallback *db.ReverseSample) *db.ReverseSample {
@@ -298,7 +310,7 @@ func runDecompileCommand(ctx context.Context, engine, samplePath, outRoot string
 		cmd = exec.CommandContext(ctx, "ilspycmd", "-o", outRoot, samplePath)
 		out2, err2 := cmd.CombinedOutput()
 		if ctx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("反编译超时（%s）", decompileTimeout)
+			return fmt.Errorf("反编译超时（%s）", decompileTimeoutFor(engine))
 		}
 		if err2 != nil {
 			return fmt.Errorf("ilspycmd 执行失败：%v\n%s\n%s", err2, truncateError(string(out), 2000), truncateError(string(out2), 2000))
@@ -315,17 +327,101 @@ func runDecompileCommand(ctx context.Context, engine, samplePath, outRoot string
 		}
 	case "jadx":
 		cmd = exec.CommandContext(ctx, "jadx", "-d", outRoot, samplePath)
+		// jadx 默认按 JVM 的 1/4 物理内存估算堆，在容器里会拿到宿主机内存、
+		// 越过 cgroup 上限后被 OOM killer 直接杀掉（表现为 "signal: killed"）。
+		// 显式给 -Xmx：默认取容器内存的 60%，可用 PANGU_JADX_XMX 覆盖。
+		cmd.Env = jadxEnv(jadxHeapMB())
 	default:
 		return fmt.Errorf("未实现的反编译引擎：%s", engine)
 	}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("反编译超时（%s）", decompileTimeout)
+		return fmt.Errorf("反编译超时（%s）", decompileTimeoutFor(engine))
 	}
 	if err != nil {
+		if engine == "jadx" && isOOMKilled(string(out)) {
+			return fmt.Errorf("jadx 被系统以内存不足终止（OOM killed）：样本较大，需调大容器内存上限，或设置 PANGU_JADX_XMX 调整堆上限后重试（当前 -Xmx%dM）\n%s",
+				jadxHeapMB(), truncateError(string(out), 2000))
+		}
 		return fmt.Errorf("%s 执行失败：%v\n%s", engine, err, truncateError(string(out), 4000))
 	}
 	return nil
+}
+
+// jadxEnv 构造 jadx 的运行环境：覆盖（而非叠加）JAVA_OPTS，保证 -Xmx 生效。
+func jadxEnv(heapMB int) []string {
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "JAVA_OPTS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, fmt.Sprintf("JAVA_OPTS=-Xmx%dm", heapMB))
+}
+
+// jadxHeapMB 返回 jadx 堆上限（MB）：PANGU_JADX_XMX 优先（如 "3g"/"2048m"），
+// 否则按容器 cgroup 内存上限的 60% 计算，夹在 [512MB, 4GB]，读不到上限时用 2GB。
+func jadxHeapMB() int {
+	if v := strings.TrimSpace(os.Getenv("PANGU_JADX_XMX")); v != "" {
+		if mb, ok := parseJadxHeapMB(v); ok {
+			return mb
+		}
+	}
+	limit := cgroupMemoryLimitMB()
+	if limit <= 0 {
+		return 2048
+	}
+	h := limit * 3 / 5
+	if h < 512 {
+		h = 512
+	}
+	if h > 4096 {
+		h = 4096
+	}
+	return h
+}
+
+func parseJadxHeapMB(s string) (int, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	mult := 1
+	switch {
+	case strings.HasSuffix(s, "g"):
+		mult, s = 1024, strings.TrimSuffix(s, "g")
+	case strings.HasSuffix(s, "m"):
+		s = strings.TrimSuffix(s, "m")
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n * mult, true
+}
+
+// cgroupMemoryLimitMB 读取容器内存上限（v2 的 memory.max / v1 的 limit_in_bytes）。
+// 返回 0 表示读取不到或未设上限。
+func cgroupMemoryLimitMB() int {
+	for _, p := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		v := strings.TrimSpace(string(raw))
+		if v == "" || v == "max" {
+			continue
+		}
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 || n >= 1<<60 {
+			continue
+		}
+		return int(n >> 20)
+	}
+	return 0
+}
+
+// isOOMKilled 识别 OOM killer 留下的痕迹（exec 报 "signal: killed" 或退出码 137）。
+func isOOMKilled(out string) bool {
+	return strings.Contains(out, "signal: killed") || strings.Contains(out, "exit status 137")
 }
 
 func listDecompileFiles(root string) ([]decompileFile, int64, error) {

@@ -395,7 +395,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
       if (res.error) {
         toast.error(res.error);
       } else if (res.status === "running" || res.sample?.decompile_status === "running") {
-        toast.info("已开始反编译，Ghidra 处理通常需要数分钟，完成后会自动刷新。");
+        toast.info("已开始反编译，Ghidra/JADX 通常需要数分钟（大样本可能更久），完成后会自动刷新。");
       } else {
         toast.success(`反编译完成：${res.files.length} 个文件，新增 ${res.secret_count ?? 0} 条秘密候选`);
       }

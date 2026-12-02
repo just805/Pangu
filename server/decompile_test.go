@@ -97,3 +97,58 @@ func TestIsTextSourceGhidraOutput(t *testing.T) {
 		t.Fatal("binary file should not be treated as text")
 	}
 }
+
+func TestDecompileTimeoutFor(t *testing.T) {
+	if got := decompileTimeoutFor("jadx"); got != jadxDecompileTimeout {
+		t.Fatalf("jadx timeout=%v want %v", got, jadxDecompileTimeout)
+	}
+	if got := decompileTimeoutFor("ghidra"); got != ghidraDecompileTimeout {
+		t.Fatalf("ghidra timeout=%v want %v", got, ghidraDecompileTimeout)
+	}
+	for _, engine := range []string{"ilspy", "asar", "auto"} {
+		if got := decompileTimeoutFor(engine); got != decompileTimeout {
+			t.Fatalf("%s timeout=%v want %v", engine, got, decompileTimeout)
+		}
+	}
+}
+
+func TestParseJadxHeapMB(t *testing.T) {
+	for in, want := range map[string]int{"2048": 2048, "2g": 2048, "512m": 512, "3G": 3072} {
+		got, ok := parseJadxHeapMB(in)
+		if !ok || got != want {
+			t.Fatalf("parseJadxHeapMB(%q)=%d,%v want %d,true", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "abc", "0", "-1g", "g"} {
+		if _, ok := parseJadxHeapMB(bad); ok {
+			t.Fatalf("parseJadxHeapMB(%q) should fail", bad)
+		}
+	}
+}
+
+func TestJadxEnvOverridesJavaOpts(t *testing.T) {
+	t.Setenv("JAVA_OPTS", "-Xmx9g")
+	count := 0
+	for _, kv := range jadxEnv(1024) {
+		if strings.HasPrefix(kv, "JAVA_OPTS=") {
+			count++
+			if kv != "JAVA_OPTS=-Xmx1024m" {
+				t.Fatalf("unexpected JAVA_OPTS entry %q", kv)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("JAVA_OPTS entries=%d want 1", count)
+	}
+}
+
+func TestIsOOMKilled(t *testing.T) {
+	for _, out := range []string{"signal: killed", "exit status 137"} {
+		if !isOOMKilled(out) {
+			t.Fatalf("%q should be detected as OOM", out)
+		}
+	}
+	if isOOMKilled("exit status 1") {
+		t.Fatal("ordinary failure should not be treated as OOM")
+	}
+}
