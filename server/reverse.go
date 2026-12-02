@@ -189,8 +189,14 @@ func (s *Server) registerReverseSampleAsync(w http.ResponseWriter, r *http.Reque
 	}
 	sample.Status = "analyzing"
 	_ = s.m.pg.UpdateReverseSampleAnalysis(sample.ID, sample.Kind, "analyzing", sample.Metadata, "")
-	taskID := t.ID
-	go func(id int64) {
+	s.analyzeReverseSampleAsync(t.ID, sample.ID)
+	writeJSON(w, 200, map[string]any{"sample": sample, "secrets": []db.ReverseSecret{}, "analyzing": true})
+}
+
+// analyzeReverseSampleAsync 在后台跑静态 triage：大样本分析可能超过前端/代理的
+// 请求超时，状态先置 analyzing，由前端轮询。上传与任务附件自动导入共用。
+func (s *Server) analyzeReverseSampleAsync(taskID string, sampleID int64) {
+	go func() {
 		if s.engine != nil {
 			if !s.engine.beginTaskOperation(taskID) {
 				return
@@ -199,13 +205,12 @@ func (s *Server) registerReverseSampleAsync(w http.ResponseWriter, r *http.Reque
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		fresh, err := s.m.pg.GetReverseSample(id)
+		fresh, err := s.m.pg.GetReverseSample(sampleID)
 		if err != nil || fresh == nil {
 			return
 		}
 		s.runReverseAnalysis(ctx, fresh)
-	}(sample.ID)
-	writeJSON(w, 200, map[string]any{"sample": sample, "secrets": []db.ReverseSecret{}, "analyzing": true})
+	}()
 }
 
 func (s *Server) runReverseAnalysis(ctx context.Context, sample *db.ReverseSample) {

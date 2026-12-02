@@ -208,6 +208,24 @@ WHERE id=$1`, id, engine, status, dir, errMsg)
 	return err
 }
 
+// ClaimReverseSampleDecompile 原子抢占一次反编译执行权：仅当样本当前不在 running
+// 时置为 running。HTTP 按钮与 agent 工具并发触发时只有一方成功，避免同一产物目录
+// 被两个进程同时写入。
+func (d *DB) ClaimReverseSampleDecompile(id int64, engine, dir string) (bool, error) {
+	res, err := d.Exec(`
+UPDATE reverse_samples
+SET decompile_engine=$2, decompile_status='running', decompile_dir=$3, decompile_error='', decompiled_at=NULL
+WHERE id=$1 AND decompile_status IS DISTINCT FROM 'running'`, id, engine, dir)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // UpdateReverseSampleSandbox 记录一次沙箱受控执行的状态与结构化结果。
 func (d *DB) UpdateReverseSampleSandbox(id int64, status, dir, errMsg string, result json.RawMessage) error {
 	if len(result) == 0 {

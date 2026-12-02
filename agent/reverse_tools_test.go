@@ -49,6 +49,19 @@ func (f *fakeReverseAccess) SandboxRun(taskID, id int64) (*db.ReverseSample, err
 	}
 	return nil, nil
 }
+func (f *fakeReverseAccess) DecompileSample(taskID, id int64, engine string) (*db.ReverseSample, error) {
+	for _, s := range f.samples {
+		if s.ID == id && s.TaskID == taskID {
+			if engine == "" || engine == "auto" {
+				engine = "jadx"
+			}
+			s.DecompileStatus = "running"
+			s.DecompileEngine = engine
+			return s, nil
+		}
+	}
+	return nil, nil
+}
 
 func newReverseToolSet() *ToolSet {
 	ts := NewToolSet(nil, "worker")
@@ -239,5 +252,23 @@ func TestReverseImportSecretsPreviewOnly(t *testing.T) {
 	}
 	if !strings.Contains(body, `"preview_only":true`) || !strings.Contains(body, `"candidates":1`) {
 		t.Fatalf("preview 语义不对: %s", body)
+	}
+}
+
+// reverse_decompile 把样本置为 running 并回显引擎，模型据此轮询状态。
+func TestReverseDecompileAsyncTrigger(t *testing.T) {
+	old := getReverseAccess()
+	fake := &fakeReverseAccess{samples: []*db.ReverseSample{{ID: 9, TaskID: 7, Filename: "app.apk", Kind: "apk"}}}
+	SetReverseAccess(fake)
+	t.Cleanup(func() { SetReverseAccess(old) })
+
+	ts := newReverseToolSet()
+	res, err := ts.reverseDecompile().Call(context.Background(), json.RawMessage(`{"sample_id":9,"engine":"jadx"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("decompile failed: %v %+v", err, res)
+	}
+	body := resultText(res)
+	if !strings.Contains(body, `"decompile_status":"running"`) || !strings.Contains(body, `"engine":"jadx"`) {
+		t.Fatalf("unexpected body: %s", body)
 	}
 }

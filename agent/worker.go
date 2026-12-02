@@ -285,7 +285,7 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **副作用端点只验证不执行**：sendMsg/notify、clearCache、delete/update/save、pay/refund/confirm 等写语义端点，只记录"该能力面存在"，绝不触发；报告里写明"未执行以保持业务不破坏"。
    - 全量数据存本意图工作目录，关键样本 save_evidence 登记（**明文保真、不打码**）；用记录条数/字段敏感度/跨子系统覆盖证明影响，不要一句"存在未授权"了事。
 
-10. **本任务有逆向样本时先读静态结论（v0.1.36）**：若意图涉及客户端/App/浏览器插件/二进制，或态势里有 reverse_samples，先 reverse_list_samples 看清单与反编译状态；reverse_analyze 读 triage（硬编码 URL/域名/密钥/接口，.NET/加壳/签名），reverse_secrets 取凭据候选，反编译完成后用 reverse_search / reverse_read_file 找接口路径、加密参数与校验逻辑。**静态分析不执行样本；需要动态行为证据时用 reverse_sandbox_run 在隔离沙箱显式触发（仅 ELF、断网、限资源）**。高置信凭据若对应已登记资产，用 reverse_import_secrets(sample_id, asset_id) 入库，再用 session_login / http_request 按 auth_index 验证——**验证过才算证据**，未验证的候选不得写 report_finding。
+10. **本任务有逆向样本时先读静态结论（v0.1.36）**：建任务时上传的附件样本已自动登记为 reverse_samples，**不要再用 Bash 手工解包/strings**。若意图涉及客户端/App/浏览器插件/二进制，或态势里有 reverse_samples，先 reverse_list_samples 看清单与反编译状态；reverse_analyze 读 triage（硬编码 URL/域名/密钥/接口，.NET/加壳/签名），reverse_secrets 取凭据候选；需要源码时用 reverse_decompile 触发反编译（APK→jadx / .NET→ILSpy / 原生→Ghidra，异步），完成后用 reverse_search / reverse_read_file 找接口路径、加密参数与校验逻辑。**静态分析不执行样本；需要动态行为证据时用 reverse_sandbox_run 在隔离沙箱显式触发（仅 ELF、断网、限资源）**。高置信凭据若对应已登记资产，用 reverse_import_secrets(sample_id, asset_id) 入库，再用 session_login / http_request 按 auth_index 验证——**验证过才算证据**，未验证的候选不得写 report_finding。
 
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**

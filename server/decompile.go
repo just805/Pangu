@@ -64,7 +64,7 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body)
 
-	engine, err := s.decompileEngineFor(sample, body.Engine)
+	engine, err := decompileEngineFor(sample, body.Engine)
 	if err != nil {
 		release()
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
@@ -86,18 +86,30 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	outRoot := filepath.Join(s.reverseSamplesDir(t.ID), "decompiled", sample.SHA256, engine)
+	// CAS 抢占：与 agent 的 reverse_decompile 并发触发时只有一方真正执行。
+	claimed, err := s.m.pg.ClaimReverseSampleDecompile(sample.ID, engine, outRoot)
+	if err != nil {
+		release()
+		writeErr(w, 500, "登记反编译状态失败："+err.Error())
+		return
+	}
+	if !claimed {
+		release()
+		writeJSON(w, 409, map[string]any{"error": "该样本正在反编译中，请稍后刷新", "engine": sample.DecompileEngine})
+		return
+	}
 	_ = os.RemoveAll(outRoot)
 	if err := os.MkdirAll(outRoot, 0o700); err != nil {
+		_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "failed", outRoot, "创建反编译目录失败："+err.Error())
 		release()
 		writeErr(w, 500, "创建反编译目录失败："+err.Error())
 		return
 	}
-	_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "running", outRoot, "")
 
 	if engine == "ghidra" {
 		// Ghidra 启动 + 自动分析 + 逐函数反编译通常需要数分钟，不能占着 HTTP 连接。
 		// 立即返回 202，前端轮询 /decompiled 状态；inflight 计数由 goroutine 收尾时释放。
-		go s.runGhidraDecompileAsync(sample.ID, sample.StoragePath, engine, outRoot, release)
+		go s.m.runDecompileAsync(sample.ID, sample.StoragePath, engine, outRoot, release)
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"sample": mustReverseSample(s.m.pg, sample.ID, sample),
 			"files":  []decompileFile{},
@@ -135,7 +147,7 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"sample": mustReverseSample(s.m.pg, sample.ID, sample), "files": []decompileFile{}, "error": msg, "engine": engine})
 		return
 	}
-	secretCount := s.scanDecompiledSecrets(r.Context(), sample, outRoot, files)
+	secretCount := s.m.scanDecompiledSecrets(r.Context(), sample, outRoot, files)
 	_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "done", outRoot, "")
 	writeJSON(w, 200, map[string]any{
 		"sample":       mustReverseSample(s.m.pg, sample.ID, sample),
@@ -146,34 +158,39 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// runGhidraDecompileAsync 后台执行 Ghidra 反编译，结束后落库最终状态并释放 inflight。
-func (s *Server) runGhidraDecompileAsync(sampleID int64, samplePath, engine, outRoot string, release func()) {
+// runDecompileAsync 后台执行一次反编译并落库最终状态，结束后释放 inflight。
+// Ghidra（HTTP 入口）与 agent 触发的所有引擎都走这里，避免长时间占用请求/工具调用。
+func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot string, release func()) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			_ = s.m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, fmt.Sprintf("反编译异常：%v", rec))
+			_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, fmt.Sprintf("反编译异常：%v", rec))
 		}
 		release()
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), ghidraDecompileTimeout)
+	timeout := decompileTimeout
+	if engine == "ghidra" {
+		timeout = ghidraDecompileTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := runDecompileCommand(ctx, engine, samplePath, outRoot); err != nil {
-		_ = s.m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, truncateError(err.Error(), 4000))
+		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, truncateError(err.Error(), 4000))
 		return
 	}
 	files, _, err := listDecompileFiles(outRoot)
 	if err != nil {
-		_ = s.m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "读取反编译产物失败："+err.Error())
+		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "读取反编译产物失败："+err.Error())
 		return
 	}
 	if len(files) == 0 {
-		_ = s.m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "反编译命令执行成功但没有产出文件")
+		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "反编译命令执行成功但没有产出文件")
 		return
 	}
 	// 反编译本身可能耗尽 20 分钟预算，扫描单独给一个短超时。
 	scanCtx, cancelScan := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancelScan()
-	s.scanDecompiledSecrets(scanCtx, &db.ReverseSample{ID: sampleID}, outRoot, files)
-	_ = s.m.pg.UpdateReverseSampleDecompile(sampleID, engine, "done", outRoot, "")
+	m.scanDecompiledSecrets(scanCtx, &db.ReverseSample{ID: sampleID}, outRoot, files)
+	_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "done", outRoot, "")
 }
 
 func mustReverseSample(pg *db.DB, id int64, fallback *db.ReverseSample) *db.ReverseSample {
@@ -184,7 +201,7 @@ func mustReverseSample(pg *db.DB, id int64, fallback *db.ReverseSample) *db.Reve
 }
 
 // decompileEngineFor 自动选择引擎；用户显式指定时尊重用户选择。
-func (s *Server) decompileEngineFor(sample *db.ReverseSample, requested string) (string, error) {
+func decompileEngineFor(sample *db.ReverseSample, requested string) (string, error) {
 	requested = strings.ToLower(strings.TrimSpace(requested))
 	if requested != "" && requested != "auto" {
 		switch requested {
@@ -206,6 +223,9 @@ func (s *Server) decompileEngineFor(sample *db.ReverseSample, requested string) 
 	case sample.Kind == "pe" || sample.Kind == "elf":
 		return "ghidra", nil
 	default:
+		if strings.TrimSpace(sample.Kind) == "" {
+			return "", fmt.Errorf("样本静态分析尚未完成（类型未知），请等 reverse_list_samples 的 status 变为 analyzed 后再试")
+		}
 		return "", fmt.Errorf("样本类型 %s 暂不支持反编译", sample.Kind)
 	}
 }
@@ -342,7 +362,7 @@ func isTextSource(name string) bool {
 }
 
 // scanDecompiledSecrets 对反编译出的文本做二次规则扫描，按文件路径落 section。
-func (s *Server) scanDecompiledSecrets(ctx context.Context, sample *db.ReverseSample, root string, files []decompileFile) int {
+func (m *Manager) scanDecompiledSecrets(ctx context.Context, sample *db.ReverseSample, root string, files []decompileFile) int {
 	var secrets []db.ReverseSecret
 	for _, f := range files {
 		if !f.Text || f.Size > maxDecompiledSource || len(secrets) >= maxDecompileSecrets {
@@ -372,7 +392,7 @@ func (s *Server) scanDecompiledSecrets(ctx context.Context, sample *db.ReverseSa
 			}
 		}
 	}
-	if err := s.m.pg.ReplaceReverseSecrets(ctx, sample.ID, "decompile", secrets); err != nil {
+	if err := m.pg.ReplaceReverseSecrets(ctx, sample.ID, "decompile", secrets); err != nil {
 		return 0
 	}
 	return len(secrets)

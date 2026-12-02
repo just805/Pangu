@@ -787,6 +787,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.reverseImportSecrets(),
 		// reverse_sandbox_run：在隔离沙箱内真实运行 ELF 样本，采集动态行为（断网/限资源）。
 		t.reverseSandboxRun(),
+		// reverse_decompile：agent 自行触发 jadx/ILSpy/asar/Ghidra 反编译（异步），
+		// 拿到源码级证据，不必等人工在「逆向」页点按钮。
+		t.reverseDecompile(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
@@ -850,6 +853,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.reverseImportSecrets(),
 		// reverse_sandbox_run：人工在环路上也可触发样本沙箱执行，查看动态行为。
 		t.reverseSandboxRun(),
+		// reverse_decompile：人工在环路上也可触发反编译（与逆向页按钮同源）。
+		t.reverseDecompile(),
 	}
 }
 

@@ -24,7 +24,6 @@ func TestSafeDecompilePath(t *testing.T) {
 }
 
 func TestDecompileEngineFor(t *testing.T) {
-	srv := &Server{}
 	cases := []struct {
 		name string
 		s    *db.ReverseSample
@@ -38,15 +37,15 @@ func TestDecompileEngineFor(t *testing.T) {
 		{"native-elf", &db.ReverseSample{Kind: "elf", Metadata: json.RawMessage(`{}`)}, "ghidra"},
 	}
 	for _, c := range cases {
-		got, err := srv.decompileEngineFor(c.s, "auto")
+		got, err := decompileEngineFor(c.s, "auto")
 		if err != nil || got != c.want {
 			t.Fatalf("%s: engine=%q err=%v want %q", c.name, got, err, c.want)
 		}
 	}
-	if _, err := srv.decompileEngineFor(&db.ReverseSample{Kind: "unknown"}, "auto"); err == nil {
+	if _, err := decompileEngineFor(&db.ReverseSample{Kind: "unknown"}, "auto"); err == nil {
 		t.Fatal("unknown kind auto-decompile should return an explanatory error")
 	}
-	if got, err := srv.decompileEngineFor(&db.ReverseSample{Kind: "pe"}, "asar"); err != nil || got != "asar" {
+	if got, err := decompileEngineFor(&db.ReverseSample{Kind: "pe"}, "asar"); err != nil || got != "asar" {
 		t.Fatalf("explicit engine not honored: %q %v", got, err)
 	}
 }

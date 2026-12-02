@@ -21,6 +21,7 @@ type goalSpec struct {
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
 // path (HTTP createTask 或 orchestration spawn_task),避免两处复制粘贴:
+//  0. 描述里引用的 drafts/ 暂存样本登记为逆向样本,后台跑静态 triage;
 //  1. seed 根资产,喂给事件驱动 loop;
 //  2. 可选种子意图,worker 免等首轮 planner 直接开跑;
 //  3. 后台异步做目标分解(发「第 0 轮目标拆解」round + LLM 分解步骤 + 逐条 goal,页面可见),
@@ -31,6 +32,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
+	// 建任务时上传的样本只把路径写进了描述：先登记为逆向样本并后台分析，
+	// planner 首轮就能在态势里看到样本，不再让 worker 手工 Bash 解包。
+	s.importAttachmentSamples(t, t.Description+"\n"+seedText)
 	s.seed(t, seedText)
 	if seedFirstIntent {
 		s.seedFirstIntent(t)

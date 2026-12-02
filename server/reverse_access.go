@@ -6,6 +6,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -126,6 +127,46 @@ func (r *reverseAccess) SandboxRun(taskID, sampleID int64) (*db.ReverseSample, e
 	}
 	defer func() { <-sandboxRunSlots }()
 	r.m.executeReverseSandbox(sample, spec, outDir)
+	return r.m.pg.GetReverseSample(sample.ID)
+}
+
+// DecompileSample 为 agent 触发一次反编译：校验引擎与安装状态后异步执行，
+// 立即返回 running 状态的样本记录；完成后由 reverse_list_samples 看到最终状态。
+// 与 HTTP 入口共用引擎选择与 CAS 抢占，避免同一产物目录被并发写入。
+func (r *reverseAccess) DecompileSample(taskID, sampleID int64, engineName string) (*db.ReverseSample, error) {
+	sample, err := r.GetReverseSample(taskID, sampleID)
+	if err != nil {
+		return nil, err
+	}
+	if sample == nil {
+		return nil, errReverseSampleNotFound
+	}
+	engine, err := decompileEngineFor(sample, engineName)
+	if err != nil {
+		return sample, err
+	}
+	if hint := decompileInstallHint(engine); hint != "" && !decompileToolAvailable(engine) {
+		return sample, fmt.Errorf("%s 未安装，无法反编译。%s", decompileEngineCN(engine), hint)
+	}
+	if sample.DecompileStatus == "running" {
+		return sample, nil
+	}
+	outRoot := filepath.Join(r.m.dir, "tasks", strconv.FormatInt(taskID, 10), "reverse",
+		"decompiled", sample.SHA256, engine)
+	claimed, err := r.m.pg.ClaimReverseSampleDecompile(sample.ID, engine, outRoot)
+	if err != nil {
+		return sample, err
+	}
+	if !claimed {
+		return r.m.pg.GetReverseSample(sample.ID)
+	}
+	// 抢占成功后才清理旧产物：失败方绝不触碰正在写入的目录。
+	_ = os.RemoveAll(outRoot)
+	if err := os.MkdirAll(outRoot, 0o700); err != nil {
+		_ = r.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "failed", outRoot, "创建反编译目录失败："+err.Error())
+		return r.m.pg.GetReverseSample(sample.ID)
+	}
+	go r.m.runDecompileAsync(sample.ID, sample.StoragePath, engine, outRoot, func() {})
 	return r.m.pg.GetReverseSample(sample.ID)
 }
 

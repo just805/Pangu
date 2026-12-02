@@ -37,6 +37,8 @@ type ReverseAccess interface {
 	SearchDecompiled(taskID, sampleID int64, query string, limit int) ([]ReverseSearchHit, error)
 	// SandboxRun 在隔离沙箱内真实运行 ELF 样本并返回最新样本记录（同步执行）。
 	SandboxRun(taskID, sampleID int64) (*db.ReverseSample, error)
+	// DecompileSample 异步触发一次反编译，立即返回 running 状态的样本记录。
+	DecompileSample(taskID, sampleID int64, engine string) (*db.ReverseSample, error)
 }
 
 var (
@@ -63,7 +65,7 @@ func getReverseAccess() ReverseAccess {
 func (t *ToolSet) reverseTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
-		t.reverseReadFile(), t.reverseSearch(), t.reverseSandboxRun(),
+		t.reverseReadFile(), t.reverseSearch(), t.reverseSandboxRun(), t.reverseDecompile(),
 	}
 }
 
@@ -332,6 +334,50 @@ func (t *ToolSet) reverseSandboxRun() actool.CoreTool {
 			}
 			if sample.SandboxStatus == "running" {
 				out["hint"] = "沙箱执行中，稍后用 reverse_analyze 或 reverse_list_samples 查看最终结果。"
+			}
+			return jsonResult(out)
+		})
+}
+
+// reverseDecompile 触发反编译（异步）：让 agent 自己能拿到源码级证据，
+// 而不是只能由人工在「逆向」页点按钮。
+func (t *ToolSet) reverseDecompile() actool.CoreTool {
+	return t.writeReverseTool("reverse_decompile",
+		"触发某个逆向样本的反编译（后台异步）：APK/JAR 用 JADX、.NET 用 ILSpy、Electron asar 直接解包、原生 PE/ELF 用 Ghidra。\n"+
+			"适用场景：reverse_search/reverse_read_file 报「尚未反编译」，或静态 triage 的字符串不足以判断接口/加密/校验逻辑。\n"+
+			"反编译只读样本、不执行样本；jadx/ilspy/asar 通常数秒到 3 分钟，Ghidra 可能更久。触发后用 reverse_list_samples 或 reverse_analyze 查看 decompile_status，done 后再读产物。",
+		obj(map[string]any{
+			"sample_id": idp("样本 id（见 reverse_list_samples）"),
+			"engine":    map[string]any{"type": "string", "description": "auto|ilspy|asar|jadx|ghidra（默认 auto，按样本类型选择）"},
+		}, "sample_id"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				SampleID int64  `json:"sample_id"`
+				Engine   string `json:"engine"`
+			}
+			_ = json.Unmarshal(in, &a)
+			if a.SampleID <= 0 {
+				return actool.Errorf("sample_id 必填"), nil
+			}
+			sample, err := getReverseAccess().DecompileSample(t.taskID, a.SampleID, a.Engine)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if sample == nil {
+				return actool.Errorf("样本不存在或不属于本任务"), nil
+			}
+			out := map[string]any{
+				"sample_id": sample.ID, "engine": sample.DecompileEngine,
+				"decompile_status": sample.DecompileStatus,
+			}
+			if sample.DecompileError != "" {
+				out["error"] = truncateRunes(sample.DecompileError, 400)
+			}
+			switch sample.DecompileStatus {
+			case "running":
+				out["hint"] = "反编译在后台执行中。稍后用 reverse_list_samples 或 reverse_analyze 查看 decompile_status；done 后用 reverse_search / reverse_read_file 读源码。"
+			case "done":
+				out["hint"] = "反编译已完成，可直接用 reverse_search / reverse_read_file 读取产物。"
 			}
 			return jsonResult(out)
 		})

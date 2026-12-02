@@ -2,7 +2,27 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.1.39] - 2026-12-02
+
+### 新增（任务附件样本自动入库）
+- **建任务时上传的样本自动进入逆向管线**：描述里引用的 `drafts/` 暂存样本
+  （APK/ELF/PE/JAR/ZIP 等）会在任务启动前复制进 `tasks/<id>/reverse` 并登记为
+  `reverse_samples`，后台跑静态 triage。此前只把路径写进描述，agent 只能自己
+  Bash 解包，v0.1.38 的 dex 字符串扫描 / 签名块 / Manifest 深挖不会触发
+  （2026-12-01 线上实例：APK 任务 22 轮 0 漏洞，`reverse_samples` 为空）。
+- 自动导入只读取数据目录 `drafts/` 下、后缀已知且 ≤512MB 的普通文件，单任务
+  最多 8 个；同任务同 SHA-256 去重；复制/登记失败只记日志，不阻断任务创建。
+  描述里的其它绝对路径不会被读取。
+
+### 新增（agent 可触发反编译）
+- **`reverse_decompile` 工具**：worker/主 Agent 可在任务内自行触发样本反编译
+  （APK/JAR→jadx、.NET→ILSpy、Electron→asar、原生 PE/ELF→Ghidra），不再只能
+  由人工在「逆向」页点按钮。此前 `reverse_search`/`reverse_read_file` 在样本
+  未反编译时直接返回 `尚未完成反编译`，agent 无法自助拿到源码级证据。
+- 触发为异步：置 `decompile_status=running` 后后台执行，agent 用
+  `reverse_list_samples`/`reverse_analyze` 轮询，done 后再读产物；
+  与 HTTP 入口共用引擎选择、安装检查与 CAS 抢占（`ClaimReverseSampleDecompile`），
+  并发触发只会有一方真正执行。
 
 ## [0.1.38] - 2026-12-01
 
