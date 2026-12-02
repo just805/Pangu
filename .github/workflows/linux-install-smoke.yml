@@ -124,9 +124,13 @@ jobs:
             grep -q "^fs.file-max = 2097152" /etc/sysctl.d/99-pangu.conf
           fi
           test -f /etc/systemd/journald.conf.d/99-pangu.conf
-          # 无 swap 的机器上应自动建出来（runner 本身没有 swap）
+          # 有效 swap 必须存在（swap_mb_now > 0）。注意：GitHub 新 runner 镜像
+          # 已预置 swap（实测 3071M），install.sh 按「已有 swap 一律不动」跳过创建，
+          # 因此不能再断言 /swapfile 一定存在——只在脚本自建了该文件时验 fstab 持久化。
           awk '/SwapTotal/{print $2}' /proc/meminfo | grep -qv '^0$' || { echo "swap 未创建"; exit 1; }
-          grep -q '^/swapfile' /etc/fstab || { echo "fstab 缺 swap（重启即丢）"; exit 1; }
+          if [ -f /swapfile ]; then
+            grep -q '^/swapfile' /etc/fstab || { echo "fstab 缺 swap（重启即丢）"; exit 1; }
+          fi
           # 句柄上限进单元文件；备份定时器已启用
           grep -q "^LimitNOFILE=65535" /etc/systemd/system/pangu.service
           systemctl is-enabled pangu-backup.timer >/dev/null || { echo "备份定时器未启用"; exit 1; }

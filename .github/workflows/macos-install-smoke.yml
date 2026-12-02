@@ -115,7 +115,11 @@ jobs:
         run: |
           # 二次执行 = 原地升级：config.json / 数据库必须原样保留
           md5_before=$(md5 -q ~/pangu/config.json)
-          bash install.sh --mode=binary -y --version="$PANGU_SMOKE_VERSION" >/tmp/reinstall.log 2>&1
+          bash install.sh --mode=binary -y --version="$PANGU_SMOKE_VERSION" >/tmp/reinstall.log 2>&1 || {
+            echo "── reinstall 失败，重装日志尾部 ──"
+            tail -60 /tmp/reinstall.log
+            exit 1
+          }
           grep -q "沿用既有 config.json" /tmp/reinstall.log
           md5_after=$(md5 -q ~/pangu/config.json)
           [ "$md5_before" = "$md5_after" ] || { echo "config.json 被覆盖！"; exit 1; }
