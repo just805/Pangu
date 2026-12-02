@@ -143,7 +143,7 @@ func TestJadxEnvOverridesJavaOpts(t *testing.T) {
 }
 
 func TestIsOOMKilled(t *testing.T) {
-	for _, out := range []string{"signal: killed", "exit status 137"} {
+	for _, out := range []string{"signal: killed", "exit status 137", "java.lang.OutOfMemoryError: Java heap space"} {
 		if !isOOMKilled(out) {
 			t.Fatalf("%q should be detected as OOM", out)
 		}

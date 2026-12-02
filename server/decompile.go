@@ -128,7 +128,7 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if err := runDecompileCommand(ctx, engine, sample.StoragePath, outRoot); err != nil {
 		msg := truncateError(err.Error(), 4000)
-		_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "failed", outRoot, msg)
+		s.m.decompileFailed(sample.ID, engine, outRoot, msg)
 		writeJSON(w, 200, map[string]any{
 			"sample": mustReverseSample(s.m.pg, sample.ID, sample),
 			"files":  []decompileFile{},
@@ -141,13 +141,13 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 	files, total, err := listDecompileFiles(outRoot)
 	if err != nil {
 		msg := "读取反编译产物失败：" + err.Error()
-		_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "failed", outRoot, msg)
+		s.m.decompileFailed(sample.ID, engine, outRoot, msg)
 		writeJSON(w, 200, map[string]any{"sample": mustReverseSample(s.m.pg, sample.ID, sample), "files": []decompileFile{}, "error": msg, "engine": engine})
 		return
 	}
 	if len(files) == 0 {
 		msg := "反编译命令执行成功但没有产出文件"
-		_ = s.m.pg.UpdateReverseSampleDecompile(sample.ID, engine, "failed", outRoot, msg)
+		s.m.decompileFailed(sample.ID, engine, outRoot, msg)
 		writeJSON(w, 200, map[string]any{"sample": mustReverseSample(s.m.pg, sample.ID, sample), "files": []decompileFile{}, "error": msg, "engine": engine})
 		return
 	}
@@ -167,23 +167,23 @@ func (s *Server) reverseDecompile(w http.ResponseWriter, r *http.Request) {
 func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot string, release func()) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, fmt.Sprintf("反编译异常：%v", rec))
+			m.decompileFailed(sampleID, engine, outRoot, fmt.Sprintf("反编译异常：%v", rec))
 		}
 		release()
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), decompileTimeoutFor(engine))
 	defer cancel()
 	if err := runDecompileCommand(ctx, engine, samplePath, outRoot); err != nil {
-		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, truncateError(err.Error(), 4000))
+		m.decompileFailed(sampleID, engine, outRoot, truncateError(err.Error(), 4000))
 		return
 	}
 	files, _, err := listDecompileFiles(outRoot)
 	if err != nil {
-		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "读取反编译产物失败："+err.Error())
+		m.decompileFailed(sampleID, engine, outRoot, "读取反编译产物失败："+err.Error())
 		return
 	}
 	if len(files) == 0 {
-		_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, "反编译命令执行成功但没有产出文件")
+		m.decompileFailed(sampleID, engine, outRoot, "反编译命令执行成功但没有产出文件")
 		return
 	}
 	// 反编译本身可能耗尽整段预算，扫描单独给一个短超时。
@@ -191,6 +191,15 @@ func (m *Manager) runDecompileAsync(sampleID int64, samplePath, engine, outRoot 
 	defer cancelScan()
 	m.scanDecompiledSecrets(scanCtx, &db.ReverseSample{ID: sampleID}, outRoot, files)
 	_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "done", outRoot, "")
+}
+
+// decompileFailed 落库失败状态并清掉半成品产物：失败目录对用户没有价值，
+// 大样本动辄数 GB，留着只会占满磁盘（下次重试本来也会先整目录删除）。
+func (m *Manager) decompileFailed(sampleID int64, engine, outRoot, msg string) {
+	_ = m.pg.UpdateReverseSampleDecompile(sampleID, engine, "failed", outRoot, msg)
+	if outRoot != "" {
+		_ = os.RemoveAll(outRoot)
+	}
 }
 
 // decompileTimeoutFor 返回单次反编译的时间预算：Ghidra 与 JADX 大样本需要更长。
@@ -340,7 +349,7 @@ func runDecompileCommand(ctx context.Context, engine, samplePath, outRoot string
 	}
 	if err != nil {
 		if engine == "jadx" && isOOMKilled(string(out)) {
-			return fmt.Errorf("jadx 被系统以内存不足终止（OOM killed）：样本较大，需调大容器内存上限，或设置 PANGU_JADX_XMX 调整堆上限后重试（当前 -Xmx%dM）\n%s",
+			return fmt.Errorf("jadx 内存不足：样本较大，当前 -Xmx%dM 堆不够或被容器 OOM 终止。请调大容器内存上限，或把 PANGU_JADX_XMX 设为更大值（如 4g）后重试\n%s",
 				jadxHeapMB(), truncateError(string(out), 2000))
 		}
 		return fmt.Errorf("%s 执行失败：%v\n%s", engine, err, truncateError(string(out), 4000))
@@ -419,9 +428,12 @@ func cgroupMemoryLimitMB() int {
 	return 0
 }
 
-// isOOMKilled 识别 OOM killer 留下的痕迹（exec 报 "signal: killed" 或退出码 137）。
+// isOOMKilled 识别内存不足的痕迹：exec 报 "signal: killed"/退出码 137，
+// 或 JVM 自身抛 OutOfMemoryError（堆上限内的软性 OOM）。
 func isOOMKilled(out string) bool {
-	return strings.Contains(out, "signal: killed") || strings.Contains(out, "exit status 137")
+	return strings.Contains(out, "signal: killed") ||
+		strings.Contains(out, "exit status 137") ||
+		strings.Contains(out, "OutOfMemoryError")
 }
 
 func listDecompileFiles(root string) ([]decompileFile, int64, error) {
