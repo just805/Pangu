@@ -1989,6 +1989,9 @@ PROXY_PORT=$PROXY_PORT
 # 它支持的端口（80/443/2052/2083/2086/2087/8080/8880/8443），如 PANGU_UI_PORT=2052。
 PANGU_UI_PORT=${PORT}
 PANGU_LIMITS=$([ "$NO_LIMITS" = "1" ] && echo 0 || echo 1)
+# 单文件上传上限（MB）。默认 2048；大样本任务（如大型 APK）可调大，
+# 注意数据盘余量：分片合并期间峰值约为单文件上限的 2 倍。
+PANGU_MAX_UPLOAD_MB=2048
 TZ=${HOST_TZ}
 ENV
     chmod 600 "$INSTALL_DIR/.env"
@@ -2126,6 +2129,10 @@ ${limit_pg}
       # 装机代理：宿主环境页的「一键安装」和后台情报同步用。Docker 形态没有
       # config.json，只能走环境变量；服务端读它作为数据库 setting 的兜底。
       PANGU_INSTALL_PROXY: \${PANGU_INSTALL_PROXY:-}
+      # 单文件上传 / 静态分析上限（MB）。留空用服务端默认值（2048 / 1024）。
+      # 大样本任务可调大；静态分析需整块读入内存，别超过机器可用内存的一半。
+      PANGU_MAX_UPLOAD_MB: \${PANGU_MAX_UPLOAD_MB:-}
+      PANGU_MAX_ANALYZE_MB: \${PANGU_MAX_ANALYZE_MB:-}
       # 时区跟随宿主机（.env 的 TZ）：否则任务时间戳 / 报告 / 周期调度全是 UTC
       TZ: \${TZ:-UTC}
     ports:

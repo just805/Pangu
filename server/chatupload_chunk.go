@@ -19,10 +19,8 @@ import (
 )
 
 const (
-	chatChunkSize          = 16 << 20
-	chatChunkMaxIndex      = 64
-	maxChatAttachmentBytes = 512 << 20
-	chatUploadStaleAge     = 24 * time.Hour
+	chatChunkSize      = 16 << 20
+	chatUploadStaleAge = 24 * time.Hour
 )
 
 type chatChunkMeta struct {
@@ -173,7 +171,7 @@ func (s *Server) chatChunkPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil || index < 0 || index >= chatChunkMaxIndex {
+	if err != nil || index < 0 {
 		writeErr(w, 400, "非法分片序号")
 		return
 	}

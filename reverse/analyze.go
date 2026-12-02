@@ -101,13 +101,21 @@ type Result struct {
 }
 
 // Analyze 对上传样本做静态 triage + 敏感信息扫描。绝不执行样本。
+// 默认上限 512MB；服务端入口用 AnalyzeLimit 传入可配置的上限。
 func Analyze(path, originalName string) (*Result, error) {
+	return AnalyzeLimit(path, originalName, defaultAnalyzeBytes)
+}
+
+// AnalyzeLimit 与 Analyze 相同，但由调用方指定整块读入内存的大小上限。
+// 静态 triage 需要完整数据（ZIP 的中央目录在文件尾、字符串扫描是全量的），
+// 超过上限时明确报错，而不是把大文件读进内存导致 OOM。
+func AnalyzeLimit(path, originalName string, maxBytes int64) (*Result, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	if fi.Size() > maxAnalyzeBytes {
-		return nil, fmt.Errorf("样本超过静态分析上限（%d MB）", maxAnalyzeBytes>>20)
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		return nil, fmt.Errorf("样本超过静态分析上限（%d MB），可调大 PANGU_MAX_ANALYZE_MB", maxBytes>>20)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -164,7 +172,7 @@ func Analyze(path, originalName string) (*Result, error) {
 	return res, nil
 }
 
-const maxAnalyzeBytes = 512 << 20 // 512MB（与上传上限一致）
+const defaultAnalyzeBytes = 512 << 20 // Analyze 的默认上限；服务端传可配置值
 
 func fillPE(f *pe.File, data []byte, m *Meta) {
 	m.Format = "PE"

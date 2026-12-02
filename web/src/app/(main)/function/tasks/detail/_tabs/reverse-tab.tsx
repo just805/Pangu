@@ -15,7 +15,6 @@ import { api } from "@/lib/api";
 import type { ReverseDecompiled, ReverseSample, ReverseSampleDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const MAX_SAMPLE_BYTES = 512 * 1024 * 1024;
 // 超过该阈值改走分片上传：单片 16MB，低于 Cloudflare 各档位单请求体限制。
 const CHUNK_UPLOAD_THRESHOLD = 80 * 1024 * 1024;
 
@@ -256,12 +255,6 @@ export function ReverseTab({ taskId }: { taskId: string }) {
   const [failedFile, setFailedFile] = React.useState<File | null>(null);
 
   const uploadFile = async (file: File) => {
-    if (file.size > MAX_SAMPLE_BYTES) {
-      const msg = `样本超过 ${MAX_SAMPLE_BYTES >> 20}MB 上限，无法上传`;
-      setError(msg);
-      toast.error(msg);
-      return;
-    }
     setUploading(true);
     setUploadProgress(file.size > CHUNK_UPLOAD_THRESHOLD ? 0 : null);
     setError("");
@@ -510,7 +503,7 @@ export function ReverseTab({ taskId }: { taskId: string }) {
             <FileSearch className="size-9 text-muted-foreground/60" />
             <p className="font-medium text-sm">还没有上传客户端/二进制样本</p>
             <p className="max-w-lg text-muted-foreground text-xs">
-              上传 exe/dll/elf/apk/jar/asar 等样本（单样本 ≤512MB）后，平台会做静态 triage（文件头、节区、熵、导入表、签名、
+              上传 exe/dll/elf/apk/jar/asar 等样本后，平台会做静态 triage（文件头、节区、熵、导入表、签名、
               .NET/加壳识别）并扫描硬编码凭据。大文件自动分片上传，Cloudflare 下也可用；样本默认只读，
               需要动态行为证据时可在隔离沙箱内显式执行（仅 ELF，断网、资源受限）。
             </p>

@@ -2,6 +2,20 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.1.40] - 2026-12-02
+
+### 修复（大样本上传 512MB 硬上限）
+- **上传上限改为可配置**：任务附件/逆向样本单文件默认上限从 512MB 提升到
+  **2048MB**，用 `PANGU_MAX_UPLOAD_MB` 调整；静态 triage 的内存上限独立为
+  `PANGU_MAX_ANALYZE_MB`（默认 1024MB），避免大文件整块读入导致 OOM。
+  install.sh 生成的 compose 已透传这两个变量，`.env` 改完 `docker compose up -d`
+  即可生效，无需重新发版。
+- **去掉分片数隐藏天花板**：`chatChunkMaxIndex` / `reverseChunkMaxIndex` 固定 64 片
+  （64×16MB=1GB）会让「总量上限调大了但分片序号仍然非法」；现在分片序号一律按
+  文件大小动态推导。
+- **前端不再硬编码 512MB**：逆向样本页移除 `MAX_SAMPLE_BYTES` 预检，大小上限以
+  服务端初始化分片上传时返回/报错的信息为准，避免前后端两套常量漂移。
+
 ## [0.1.39] - 2026-12-02
 
 ### 新增（任务附件样本自动入库）

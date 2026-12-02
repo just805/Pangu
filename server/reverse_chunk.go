@@ -24,7 +24,6 @@ const (
 	// 16MB 远低于 Cloudflare 各档位的单请求体限制，也让单片上传更容易在
 	// Cloudflare 的 100 秒请求超时内完成。
 	reverseChunkSize      = 16 << 20
-	reverseChunkMaxIndex  = 64 // 512MB / 16MB = 32，留出冗余
 	reverseUploadStaleAge = 24 * time.Hour
 )
 
@@ -62,6 +61,12 @@ func reverseChunkCount(size int64) int {
 		return 0
 	}
 	return int((size + reverseChunkSize - 1) / reverseChunkSize)
+}
+
+// validReverseChunkIndex 按样本大小动态校验分片序号。原先的固定上限 64 会在
+// 上传上限调大后把合法分片判成非法（64×16MB=1GB 封顶），这里只认文件大小。
+func validReverseChunkIndex(size int64, index int) bool {
+	return index >= 0 && index < reverseChunkCount(size)
 }
 
 func reverseChunkPath(dir string, index int) string {
@@ -181,7 +186,7 @@ func (s *Server) reverseChunkPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil || index < 0 || index >= reverseChunkMaxIndex {
+	if err != nil || index < 0 {
 		writeErr(w, 400, "非法分片序号")
 		return
 	}
@@ -191,7 +196,7 @@ func (s *Server) reverseChunkPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "上传会话不存在或已过期")
 		return
 	}
-	if index >= reverseChunkCount(meta.Size) {
+	if !validReverseChunkIndex(meta.Size, index) {
 		writeErr(w, 400, "分片序号超出范围")
 		return
 	}

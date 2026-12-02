@@ -22,10 +22,7 @@ import (
 	"github.com/just805/pangu/reverse"
 )
 
-const (
-	maxReverseSampleBytes = 512 << 20 // 单样本 512MB（与 workspace 上传上限一致）
-	maxReverseFormMemory  = 32 << 20
-)
+const maxReverseFormMemory = 32 << 20
 
 func (s *Server) reverseSamplesDir(taskID string) string {
 	// 放在任务目录内：任务删除/归档/还原/打包会随 data/tasks/<taskID> 一起处理，
@@ -214,7 +211,7 @@ func (s *Server) analyzeReverseSampleAsync(taskID string, sampleID int64) {
 }
 
 func (s *Server) runReverseAnalysis(ctx context.Context, sample *db.ReverseSample) {
-	res, err := reverse.Analyze(sample.StoragePath, sample.Filename)
+	res, err := reverse.AnalyzeLimit(sample.StoragePath, sample.Filename, maxAnalyzeBytes())
 	if err != nil {
 		sample.Status = "failed"
 		sample.Error = err.Error()
