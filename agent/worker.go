@@ -540,6 +540,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetTaskID(taskID)
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
+	tsx.SetStrictScopeTask(as != nil && as.ScopeBootstrapSuppressed(taskID))
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
@@ -597,7 +598,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				// 保守粒度）。upsertTaskScope 的 ON CONFLICT DO NOTHING + uq_task_scope
 				// 唯一索引保证不会重复添加；重跑/重试同样是幂等 no-op。
 				// 资产覆盖度功能关闭时不再累积测试范围(分母)。
-				if coverageEnabled {
+				if coverageEnabled && !tsx.strictScopeTask {
 					for _, a := range assets {
 						_ = as.AddAutoScope(taskID, a.Type, a.Domain, a.URL, a.IP)
 					}

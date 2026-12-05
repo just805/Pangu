@@ -31,6 +31,16 @@ func TestParseFilterMalformedFallsBackToMatchAll(t *testing.T) {
 	}
 }
 
+func TestMatchCyberspaceChangeIsIndependentOptIn(t *testing.T) {
+	ev := Snapshot{Kind: EventCyberspaceChange, FavoriteName: "example", AddedCount: 2}
+	if Match(Filter{}, ev) {
+		t.Fatal("cyberspace events must be opt-in for existing channels")
+	}
+	if !Match(Filter{OnCyberspaceChange: true, MinSeverity: "critical", VulnClassInclude: []string{"no-match"}}, ev) {
+		t.Fatal("cyberspace event must bypass finding-only severity/vulnclass filters")
+	}
+}
+
 func TestMatchSeverityThreshold(t *testing.T) {
 	ev := func(sev string) Snapshot {
 		return Snapshot{Kind: EventFindingCreated, Severity: sev}

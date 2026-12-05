@@ -2052,3 +2052,147 @@ ALTER TABLE task_artifacts ADD COLUMN IF NOT EXISTS preview_error TEXT;
 ALTER TABLE task_artifacts ADD COLUMN IF NOT EXISTS previewed_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_task_artifacts_task    ON task_artifacts(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_artifacts_finding ON task_artifacts(finding_id);
+
+-- =====================================================================
+-- 网络空间测绘中心（M-08）：查询批次 / 结果快照 / 收藏监控 / 来源 / 幂等
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS cyberspace_batches (
+    id              BIGSERIAL PRIMARY KEY,
+    favorite_id     BIGINT,
+    kind            TEXT NOT NULL DEFAULT 'search'
+                    CHECK (kind IN ('search','monitor','manual_monitor')),
+    query           TEXT NOT NULL,
+    providers       TEXT[] NOT NULL DEFAULT '{}',
+    page            INT NOT NULL DEFAULT 1,
+    page_size       INT NOT NULL DEFAULT 20,
+    status          TEXT NOT NULL DEFAULT 'done', -- running|done|partial|failed
+    provider_status JSONB NOT NULL DEFAULT '[]',
+    result_count    INT NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT '',
+    actor           TEXT NOT NULL DEFAULT '',
+    is_baseline     BOOLEAN NOT NULL DEFAULT false,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at    TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cs_batches_created ON cyberspace_batches(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cs_batches_favorite ON cyberspace_batches(favorite_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS cyberspace_results (
+    id             BIGSERIAL PRIMARY KEY,
+    batch_id       BIGINT NOT NULL REFERENCES cyberspace_batches(id) ON DELETE CASCADE,
+    row_key        TEXT NOT NULL,
+    identity       TEXT NOT NULL,
+    provider       TEXT NOT NULL,
+    provider_id    TEXT NOT NULL DEFAULT '',
+    data           JSONB NOT NULL,
+    raw            JSONB,
+    host           TEXT NOT NULL DEFAULT '',
+    ip             TEXT NOT NULL DEFAULT '',
+    port           INT NOT NULL DEFAULT 0,
+    protocol       TEXT NOT NULL DEFAULT '',
+    url            TEXT NOT NULL DEFAULT '',
+    title          TEXT NOT NULL DEFAULT '',
+    status_code    INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (batch_id, row_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cs_results_batch ON cyberspace_results(batch_id, id);
+CREATE INDEX IF NOT EXISTS idx_cs_results_identity ON cyberspace_results(batch_id, identity);
+
+CREATE TABLE IF NOT EXISTS cyberspace_favorites (
+    id               BIGSERIAL PRIMARY KEY,
+    name             TEXT NOT NULL,
+    query            TEXT NOT NULL,
+    providers        TEXT[] NOT NULL DEFAULT '{}',
+    page_size        INT NOT NULL DEFAULT 20,
+    monitor_enabled  BOOLEAN NOT NULL DEFAULT false,
+    interval_minutes INT NOT NULL DEFAULT 1440 CHECK (interval_minutes >= 60),
+    last_batch_id    BIGINT,
+    baseline_batch_id BIGINT,
+    last_run_at      TIMESTAMPTZ,
+    next_run_at      TIMESTAMPTZ,
+    running          BOOLEAN NOT NULL DEFAULT false,
+    lease_until      TIMESTAMPTZ,
+    run_token        TEXT NOT NULL DEFAULT '',
+    last_error       TEXT NOT NULL DEFAULT '',
+    last_diff        JSONB NOT NULL DEFAULT '{}',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE cyberspace_favorites ADD COLUMN IF NOT EXISTS run_token TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_cs_favorites_due
+    ON cyberspace_favorites(next_run_at)
+    WHERE monitor_enabled AND NOT running;
+DROP TRIGGER IF EXISTS trg_cs_favorites_upd ON cyberspace_favorites;
+CREATE TRIGGER trg_cs_favorites_upd BEFORE UPDATE ON cyberspace_favorites
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS cyberspace_changes (
+    id           BIGSERIAL PRIMARY KEY,
+    favorite_id  BIGINT NOT NULL REFERENCES cyberspace_favorites(id) ON DELETE CASCADE,
+    batch_id     BIGINT NOT NULL REFERENCES cyberspace_batches(id) ON DELETE CASCADE,
+    previous_batch_id BIGINT,
+    diff         JSONB NOT NULL,
+    added_count  INT NOT NULL DEFAULT 0,
+    removed_count INT NOT NULL DEFAULT 0,
+    changed_count INT NOT NULL DEFAULT 0,
+    notified     BOOLEAN NOT NULL DEFAULT false,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cs_changes_favorite ON cyberspace_changes(favorite_id, id DESC);
+
+-- 测绘结果 → 全球资产的多源追溯。asset_id 不级联删除：资产删除后来源历史仍保留。
+CREATE TABLE IF NOT EXISTS cyberspace_asset_sources (
+    id          BIGSERIAL PRIMARY KEY,
+    asset_id    BIGINT,
+    provider    TEXT NOT NULL,
+    identity    TEXT NOT NULL,
+    batch_id    BIGINT,
+    row_key     TEXT NOT NULL DEFAULT '',
+    query       TEXT NOT NULL DEFAULT '',
+    url         TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    raw         JSONB,
+    first_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (provider, identity)
+);
+CREATE INDEX IF NOT EXISTS idx_cs_asset_sources_asset ON cyberspace_asset_sources(asset_id);
+
+-- 一键建任务幂等：request_id 由前端生成；task_id 在任务创建成功后回填。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope_bootstrap_suppressed BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS display_company_ids BIGINT[] NOT NULL DEFAULT '{}';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cyberspace_request_id TEXT;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS bootstrap_decompose_done BOOLEAN NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_cyberspace_request
+    ON tasks(cyberspace_request_id) WHERE cyberspace_request_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS cyberspace_task_requests (
+    request_id  TEXT PRIMARY KEY,
+    task_id     BIGINT,
+    status      TEXT NOT NULL DEFAULT 'creating', -- creating|done|failed
+    error       TEXT NOT NULL DEFAULT '',
+    lease_until TIMESTAMPTZ,
+    request_hash TEXT NOT NULL DEFAULT '',
+    request_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    import_result JSONB,
+    import_done BOOLEAN NOT NULL DEFAULT false,
+    start_done  BOOLEAN NOT NULL DEFAULT false,
+    fact_done   BOOLEAN NOT NULL DEFAULT false,
+    lease_token TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS request_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS request_payload JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS import_result JSONB;
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS import_done BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS start_done BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS lease_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE cyberspace_task_requests ADD COLUMN IF NOT EXISTS fact_done BOOLEAN NOT NULL DEFAULT false;
+DROP TRIGGER IF EXISTS trg_cs_task_requests_upd ON cyberspace_task_requests;
+CREATE TRIGGER trg_cs_task_requests_upd BEFORE UPDATE ON cyberspace_task_requests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();

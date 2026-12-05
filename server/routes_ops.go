@@ -74,4 +74,21 @@ func (s *Server) registerOpsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/eval/benchmarks/{id}/score", s.scoreEvalBenchmark)
 	mux.HandleFunc("GET /api/findings/{id}/export", s.exportFindingDocx)
 	mux.HandleFunc("GET /api/tools/inventory", s.toolsInventory)
+
+	// 网络空间测绘中心（M-08）：凭据、统一搜索、快照、收藏监控、导入与建任务。
+	mux.HandleFunc("GET /api/cyberspace/providers", s.listCyberspaceProviders)
+	mux.HandleFunc("PUT /api/cyberspace/providers/{name}", s.saveCyberspaceProvider)
+	mux.HandleFunc("POST /api/cyberspace/providers/{name}/test", s.testCyberspaceProvider)
+	mux.HandleFunc("POST /api/cyberspace/search", s.cyberspaceSearch)
+	mux.HandleFunc("GET /api/cyberspace/batches", s.listCyberspaceBatches)
+	mux.HandleFunc("GET /api/cyberspace/batches/{id}", s.getCyberspaceBatch)
+	mux.HandleFunc("GET /api/cyberspace/favorites", s.listCyberspaceFavorites)
+	mux.HandleFunc("POST /api/cyberspace/favorites", s.createCyberspaceFavorite)
+	mux.HandleFunc("PATCH /api/cyberspace/favorites/{id}", s.updateCyberspaceFavorite)
+	mux.HandleFunc("DELETE /api/cyberspace/favorites/{id}", s.deleteCyberspaceFavorite)
+	mux.HandleFunc("POST /api/cyberspace/favorites/{id}/run", s.runCyberspaceFavoriteNow)
+	mux.HandleFunc("GET /api/cyberspace/favorites/{id}/changes", s.listCyberspaceChanges)
+	mux.HandleFunc("POST /api/cyberspace/import/preview", s.previewCyberspaceImport)
+	mux.HandleFunc("POST /api/cyberspace/import", s.commitCyberspaceImport)
+	mux.HandleFunc("POST /api/cyberspace/tasks", s.createCyberspaceTask)
 }

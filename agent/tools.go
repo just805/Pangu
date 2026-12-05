@@ -167,6 +167,11 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// strictScopeTask disables implicit scope widening (goal/intent/asset hooks)
+	// for external cyberspace lead tasks. Scope-expansion tools are filtered from
+	// planner/main tool lists; only operator-confirmed HTTP imports may write
+	// manual task scope through the audited AddAgentScope path.
+	strictScopeTask bool
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
@@ -320,6 +325,9 @@ func (t *ToolSet) SetScopeFlags(scopeGuard, scopeInheritWrites, crossTaskNotifyD
 // either way, because task_scope is the task's range boundary (the filter basis for
 // asset queries), not merely a coverage denominator.
 func (t *ToolSet) SetCoverageEnabled(enabled bool) { t.coverageDisabled = !enabled }
+
+// SetStrictScopeTask disables implicit auto-scope hooks for lead-only tasks.
+func (t *ToolSet) SetStrictScopeTask(strict bool) { t.strictScopeTask = strict }
 
 // CoverageDisabled reports whether the coverage feature is off for this task.
 func (t *ToolSet) CoverageDisabled() bool { return t.coverageDisabled }
@@ -2238,10 +2246,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // must NOT be stuffed into the asset graph via upsert_asset.
 // factItem 是 record_fact 批量/单条的一条事实。
 type factItem struct {
-	Summary    string            `json:"summary"`
-	Detail     string            `json:"detail"`
-	Evidence   string            `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
-	Confidence string            `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
+	Summary    string `json:"summary"`
+	Detail     string `json:"detail"`
+	Evidence   string `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
+	Confidence string `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
 	// Verdict 是三态收口（M-04）：confirmed（默认）| ruled_out（已排除）| open_proof_gap（未验证）。
 	// 空值按 confirmed 处理，兼容既有调用方。
 	Verdict string `json:"verdict"`
@@ -2492,15 +2500,15 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · **否定类结论**（不可注入/端口关闭/未发现入口等）只写\"观察 + 试探性读法\"——陈述你实际看到什么，方向是否放弃由规划者综合全局定；务必给 evidence，手段没穷尽或证据弱（含只探一次、看起来像）标 inferred，确已穷尽且直接看到才标 observed。\n"+
 		"  · **verdict 三态收口**：confirmed（默认，有证据支撑的结论）| ruled_out（已排除：必须填 control_point，指名【哪个防护 + 卡在攻击路径哪一步 + 哪次请求证明】）| open_proof_gap（未验证：做了探测但证据不足以定论，不允许静默算通过）。否定结论能用 ruled_out 就别只写「未发现」。",
 		obj(map[string]any{
-			"facts":      map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/verdict/control_point/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"summary":    str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
-			"intent_id":  idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
-			"detail":     str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
-			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
-			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
-			"verdict":    str("三态收口：confirmed（默认）| ruled_out（已排除）| open_proof_gap（未验证）。"),
+			"facts":         map[string]any{"type": "array", "description": "【有多条不同结论时用】事实数组，元素字段同下方顶层字段（summary/detail/evidence/confidence/verdict/control_point/intent_id/asset_ids）；省略 intent_id 则用顶层 intent_id。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"summary":       str("对本次探索结论的【总结性一句话】（是对 detail 的概括）"),
+			"intent_id":     idp("产生本事实的意图 id（你领到的意图；批量时作为各条默认）"),
+			"detail":        str("本事实的相关细节：把这次探索的多个观察事实都写进这里"),
+			"evidence":      str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
+			"confidence":    str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
+			"verdict":       str("三态收口：confirmed（默认）| ruled_out（已排除）| open_proof_gap（未验证）。"),
 			"control_point": str("仅 verdict=ruled_out 时必填：哪个防护（WAF/鉴权/参数化查询/白名单等）+ 卡在攻击路径哪一步 + 哪次请求或输出证明。"),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+			"asset_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -2639,9 +2647,9 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 			"vulnclass 可选:对应漏洞类,标准类别:"+db.VulnClassPromptText()+";业务逻辑类目标留空。目标是否达成由系统判定标记 met,本工具只负责新增。\n"+
 			"★verification 可选(强烈建议给数据量/越权/数据集类目标加):可程序核对的量化验收标准,prove_goal 会先核对它再决定是否 met。拿不准就省略,不要编造。",
 		obj(map[string]any{
-			"goals":     map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)+ verification(可选,见下方结构)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"text":      str("[单条] 一个独立可验证的最终目标"),
-			"vulnclass": str("[单条] 对应漏洞类(若明确),标准类别:" + db.VulnClassPromptText() + ";业务逻辑目标可留空"),
+			"goals":        map[string]any{"type": "array", "description": "【优先用这个】要新增的目标数组,按顺序处理。每个元素:text(必填,一个独立可验证的最终目标)+ vulnclass(可选)+ verification(可选,见下方结构)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"text":         str("[单条] 一个独立可验证的最终目标"),
+			"vulnclass":    str("[单条] 对应漏洞类(若明确),标准类别:" + db.VulnClassPromptText() + ";业务逻辑目标可留空"),
 			"verification": goalVerificationSchema(),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -3246,6 +3254,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// 「样本里有没有可直接利用的凭据、接口、校验缺口」，避免样本只停在人工页面。
 		t.reverseListSamples(), t.reverseAnalyze(), t.reverseSecrets(),
 		t.reverseSearch(), t.reverseReadFile(),
+		t.searchCyberspace(), t.importCyberspaceAssets(),
 	}
 }
 

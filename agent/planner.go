@@ -655,6 +655,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
+	tsx.SetStrictScopeTask(as != nil && as.ScopeBootstrapSuppressed(taskID))
 	tsx.killWork = p.killWork         // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork       // enable steer_work tool (nil = unavailable)
 	tsx.attributions = p.attributions // Guard 归因 → 概览 guard_attributions 块（nil = 省略）
@@ -664,7 +665,17 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
+	plannerTools := tsx.PlannerTools()
+	if tsx.strictScopeTask {
+		filtered := plannerTools[:0:0]
+		for _, tool := range plannerTools {
+			if tool.Name() != "add_task_scope" && tool.Name() != "add_company_scope" {
+				filtered = append(filtered, tool)
+			}
+		}
+		plannerTools = filtered
+	}
+	base := append(tsx.DropCoverageTools(plannerTools), actool.DefaultTools()...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), Kind: KindPlanner})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()

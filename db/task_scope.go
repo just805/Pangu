@@ -305,6 +305,18 @@ type CoverageExclusion struct {
 // CoverageEnabled reports whether a task has the asset-coverage feature turned on
 // (tasks.coverage_enabled). Missing row / error → true (fail open to the default),
 // so unknown/legacy tasks keep the historical behavior. taskID<=0 → true.
+// ScopeBootstrapSuppressed reports whether this is a strict cyberspace lead task.
+func (s *AssetStore) ScopeBootstrapSuppressed(taskID int64) bool {
+	if taskID <= 0 {
+		return false
+	}
+	var suppressed bool
+	if err := s.db.QueryRow(`SELECT COALESCE(scope_bootstrap_suppressed,false) FROM tasks WHERE id=$1`, taskID).Scan(&suppressed); err != nil {
+		return false
+	}
+	return suppressed
+}
+
 func (s *AssetStore) CoverageEnabled(taskID int64) bool {
 	if taskID <= 0 {
 		return true

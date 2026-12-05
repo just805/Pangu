@@ -430,6 +430,9 @@ func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix(
 // 规则（保守）：范围内资产 100% 属于同一家公司，且该公司资产总量 ≤ 3×范围资产+20
 // （说明公司≈该客户）才自动写 company scope 并快照资产；否则只写建议到活动流。
 func (e *Engine) autoAttributeCompany(t *Task) {
+	if t.ScopeBootstrapSuppressed {
+		return
+	}
 	if e.m == nil || e.m.pg == nil {
 		return
 	}
@@ -1204,6 +1207,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 任务级超时收尾中:丢弃普通唤醒——worker 收尾写回、Resume 的 Notify 都不再
 		// 触发常规规划轮;终局那一轮由协调器(settleTask)直接驱动,不走这里。
 		if e.isSettling(t.ID) {
+			return
+		}
+		// A strict cyberspace task may be admitted (status=running) before its
+		// first asynchronous goal decomposition commits. Do not mistake that
+		// transient empty graph for a deliberate goalless task and settle it.
+		if t.ScopeBootstrapSuppressed && !t.BootstrapDecomposeDone {
 			return
 		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判

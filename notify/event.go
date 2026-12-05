@@ -20,6 +20,14 @@ type Snapshot struct {
 	// 仅 kind=finding_status_changed 时非空。
 	FromStatus string `json:"from_status,omitempty"`
 	ToStatus   string `json:"to_status,omitempty"`
+
+	// 仅 kind=cyberspace_change 时使用。测绘事件不是漏洞，FindingID 保持 0，
+	// 不参与 severity/vulnclass 过滤。
+	FavoriteID   int64  `json:"favorite_id,omitempty"`
+	FavoriteName string `json:"favorite_name,omitempty"`
+	AddedCount   int    `json:"added_count,omitempty"`
+	RemovedCount int    `json:"removed_count,omitempty"`
+	ChangedCount int    `json:"changed_count,omitempty"`
 }
 
 // Item 是一条待推送的漏洞，供渠道渲染。
@@ -37,6 +45,13 @@ type Item struct {
 	// 状态变更事件专用；两项均非空时渲染成「待处理 → 已修复」。
 	FromStatus string
 	ToStatus   string
+
+	Kind         string
+	FavoriteID   int64
+	FavoriteName string
+	AddedCount   int
+	RemovedCount int
+	ChangedCount int
 }
 
 // IsStatusChange 报告该条目是否为状态变更事件。
@@ -45,6 +60,12 @@ func (i Item) IsStatusChange() bool { return i.FromStatus != "" || i.ToStatus !=
 // Title 返回条目的展示标题：优先人工命名的 name，回退漏洞类型 vulnclass，
 // 两者都空时用一个占位符——绝不输出空标题。
 func (i Item) Title() string {
+	if i.Kind == EventCyberspaceChange {
+		if i.FavoriteName != "" {
+			return "测绘监控：" + i.FavoriteName
+		}
+		return "测绘资产发生变化"
+	}
 	if i.Name != "" {
 		return i.Name
 	}

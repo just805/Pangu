@@ -144,6 +144,14 @@ import type {
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
+import type {
+  CyberspaceBatch,
+  CyberspaceChange,
+  CyberspaceFavorite,
+  CyberspaceImportResult,
+  CyberspaceProvider,
+  CyberspaceSearchResponse,
+} from "@/lib/cyberspace-types";
 
 function getToken(): string | null {
   // token 只在内存里（见 lib/auth.ts）；同源请求无论如何都会带 HttpOnly cookie，
@@ -1135,6 +1143,92 @@ export const api = {
       target: string;
       results: { index: number; url: string; ok: boolean; latency_ms: number; exit_ip?: string; error?: string; checked_at: string }[];
     }>(`/proxypool/check`, payload),
+  // ---- 网络空间测绘中心 ----
+  cyberspaceProviders: () =>
+    get<{ providers: CyberspaceProvider[] }>("/cyberspace/providers").then((r) => r.providers ?? []),
+  cyberspaceSaveProvider: (
+    name: string,
+    payload: { enabled?: boolean; email?: string; api_key?: string; api_base?: string; proxy?: string },
+  ) => put<{ ok: boolean }>(`/cyberspace/providers/${encodeURIComponent(name)}`, payload),
+  cyberspaceTestProvider: (name: string) =>
+    post<{ ok: boolean; message: string; latency_ms: number }>(`/cyberspace/providers/${encodeURIComponent(name)}/test`, {}),
+  cyberspaceSearch: (payload: { query: string; providers?: string[]; page?: number; page_size?: number }) =>
+    post<CyberspaceSearchResponse>("/cyberspace/search", payload),
+  cyberspaceBatches: (limit = 30, offset = 0, favoriteId?: number) => {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (favoriteId) q.set("favorite_id", String(favoriteId));
+    return get<{ batches: CyberspaceBatch[]; total: number }>(`/cyberspace/batches?${q.toString()}`);
+  },
+  cyberspaceBatch: (id: number, filters?: { provider?: string; q?: string; type?: string; status?: string }) => {
+    const q = new URLSearchParams();
+    if (filters?.provider) q.set("provider", filters.provider);
+    if (filters?.q) q.set("q", filters.q);
+    if (filters?.type) q.set("type", filters.type);
+    if (filters?.status) q.set("status", filters.status);
+    const suffix = q.size ? `?${q.toString()}` : "";
+    return get<{ batch: CyberspaceBatch; results: import("@/lib/cyberspace-types").CyberspaceResult[]; count: number }>(
+      `/cyberspace/batches/${id}${suffix}`,
+    );
+  },
+  cyberspaceFavorites: () =>
+    get<{ favorites: CyberspaceFavorite[] }>("/cyberspace/favorites").then((r) => r.favorites ?? []),
+  cyberspaceCreateFavorite: (payload: Partial<CyberspaceFavorite>) =>
+    post<{ id: number }>("/cyberspace/favorites", payload),
+  cyberspaceUpdateFavorite: (id: number, payload: Partial<CyberspaceFavorite>) =>
+    patch<{ ok: boolean }>(`/cyberspace/favorites/${id}`, payload),
+  cyberspaceDeleteFavorite: (id: number) => del<{ deleted: number }>(`/cyberspace/favorites/${id}`),
+  cyberspaceRunFavorite: (id: number) =>
+    post<{ accepted: boolean }>(`/cyberspace/favorites/${id}/run`, {}),
+  cyberspaceChanges: (id: number) =>
+    get<{ changes: CyberspaceChange[] }>(`/cyberspace/favorites/${id}/changes`).then((r) => r.changes ?? []),
+  cyberspaceImportPreview: (payload: {
+    batch_id: number;
+    row_keys: string[];
+    company_id?: number;
+    task_id?: number;
+    add_to_scope?: boolean;
+    confirm_scope?: boolean;
+    scope_root?: boolean;
+    add_company_scope?: boolean;
+    confirm_company_scope?: boolean;
+    company_scope_root?: boolean;
+  }) => post<CyberspaceImportResult>("/cyberspace/import/preview", payload),
+  cyberspaceImport: (payload: {
+    batch_id: number;
+    row_keys: string[];
+    company_id?: number;
+    task_id?: number;
+    add_to_scope?: boolean;
+    confirm_scope?: boolean;
+    scope_root?: boolean;
+    add_company_scope?: boolean;
+    confirm_company_scope?: boolean;
+    company_scope_root?: boolean;
+  }) => post<CyberspaceImportResult>("/cyberspace/import", payload),
+  cyberspaceCreateTask: (payload: {
+    request_id: string;
+    batch_id: number;
+    row_keys: string[];
+    name?: string;
+    goal?: string;
+    company_ids?: number[];
+    llm_profile_ids?: number[];
+    timeout_seconds?: number;
+    plan_heartbeat_seconds?: number;
+    seed_first_intent?: boolean;
+    start_paused?: boolean;
+    authorized?: boolean;
+    add_to_scope?: boolean;
+    scope_root?: boolean;
+    add_company_scope?: boolean;
+    confirm_company_scope?: boolean;
+    company_scope_root?: boolean;
+  }) =>
+    post<{ task?: Task; task_id: number; duplicate: boolean; import: CyberspaceImportResult }>(
+      "/cyberspace/tasks",
+      payload,
+    ),
+
   vulnintelStatus: () => get<VulnIntelStatus>(`/vulnintel/status`),
   vulnintelSaveConfig: (payload: VulnIntelConfigPatch) => put<{ ok: boolean }>(`/vulnintel/config`, payload),
   vulnintelSyncNow: () => post<{ accepted: boolean }>(`/vulnintel/sync`, {}),

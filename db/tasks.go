@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,16 +29,19 @@ type Task struct {
 	LLMProfileID  *int64     `json:"llm_profile_id,omitempty"`
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
-	LLMProfileIDs      []int64    `json:"llm_profile_ids,omitempty"`
-	ActiveLLMProfileID *int64     `json:"active_llm_profile_id,omitempty"`
-	LLMChainRevision   int64      `json:"-"`
-	LLMFailoverState   string     `json:"llm_failover_state,omitempty"`
-	LLMFailoverReason  string     `json:"llm_failover_reason,omitempty"`
-	SourceTaskIDs      []int64    `json:"source_task_ids,omitempty"`
-	CompanyIDs         []int64    `json:"company_ids,omitempty"`
-	ParentRef          string     `json:"parent_ref,omitempty"` // 父任务 id(编排 spawn 记录;空=顶层)
-	CreatedAt          time.Time  `json:"created_at"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"` // 进入终态(done/failed/timeout)的时刻;非终态为 nil
+	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
+	ActiveLLMProfileID *int64  `json:"active_llm_profile_id,omitempty"`
+	LLMChainRevision   int64   `json:"-"`
+	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
+	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
+	SourceTaskIDs      []int64 `json:"source_task_ids,omitempty"`
+	CompanyIDs         []int64 `json:"company_ids,omitempty"`
+	// DisplayCompanyIDs are validated associations for reporting/filtering
+	// only. Unlike CompanyIDs they never grant company scope to scope_guard.
+	DisplayCompanyIDs []int64    `json:"display_company_ids,omitempty"`
+	ParentRef         string     `json:"parent_ref,omitempty"` // 父任务 id(编排 spawn 记录;空=顶层)
+	CreatedAt         time.Time  `json:"created_at"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"` // 进入终态(done/failed/timeout)的时刻;非终态为 nil
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=不限时
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // 首次真正开始运行的时刻(非 created_at);nil=尚未运行
@@ -50,6 +54,12 @@ type Task struct {
 	// list_untested_assets、态势里不注入 coverage 块(scope 字段仍保留)。company 关联
 	// (task_scope kind=company)与此开关无关，永不受影响。见 db/task_scope.go。
 	CoverageEnabled bool `json:"coverage_enabled"`
+	// ScopeBootstrapSuppressed puts cyberspace lead tasks in strict scope mode:
+	// no inferred goal/seed/intent/company automatic widening. Only explicit
+	// operator-confirmed rows are added to task_scope.
+	ScopeBootstrapSuppressed bool   `json:"scope_bootstrap_suppressed,omitempty"`
+	BootstrapDecomposeDone   bool   `json:"-"`
+	CyberspaceRequestID      string `json:"-"`
 	// AuthConfig 是任务级目标登录凭据（v0.4.8）；Password/TOTPSecret 不参与
 	// JSON 序列化，API 只回传 has_password/has_totp 派生标记。
 	AuthConfig *TaskAuthConfig `json:"auth_config,omitempty"`
@@ -151,16 +161,26 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
-	Name                 string // 可选任务名称;空=未命名
-	CategoryID           *int64
-	SourceTaskIDs        []int64
-	CompanyIDs           []int64
+	Name          string // 可选任务名称;空=未命名
+	CategoryID    *int64
+	SourceTaskIDs []int64
+	CompanyIDs    []int64
+	// CompanyIDsForDisplay validates and persists display-only company IDs
+	// without writing the kind=company authorization scope (cyberspace strict mode).
+	CompanyIDsForDisplay bool
+	displayCompanyIDs    []int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
 	// CoverageEnabled 是「资产覆盖度功能」开关;nil=默认开(true)，让不关心该开关的创建
 	// 路径(编排 spawn、老 API)沿用原行为。仅 web 创建任务时可显式传 false 关闭。
 	CoverageEnabled *bool
+	// SuppressScopeBootstrap is used by cyberspace lead-to-task creation when
+	// the operator has not authorized the discovered targets.
+	SuppressScopeBootstrap bool
+	// CyberspaceRequestID durably binds a lead-to-task request to the task row,
+	// allowing recovery if the process dies before completing the request row.
+	CyberspaceRequestID string
 	// InterceptRules 是任务级资产拦截规则,创建时随任务在同一事务内写入 task_intercept_rules。
 	InterceptRules []TaskInterceptRuleInput
 	// AuthConfig 是任务级目标登录凭据（v0.4.8）；nil=未配置。
@@ -178,6 +198,19 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	if opts.CompanyIDsForDisplay && len(companyIDs) > 0 {
+		var valid int
+		if err := d.QueryRow(`SELECT count(*) FROM companies WHERE id=ANY($1::bigint[])`, companyIDs).Scan(&valid); err != nil {
+			return nil, err
+		}
+		if valid != len(companyIDs) {
+			return nil, fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
+		}
+	}
+	if opts.CompanyIDsForDisplay {
+		opts.displayCompanyIDs = append([]int64(nil), opts.CompanyIDs...)
+		opts.CompanyIDs = nil
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -228,11 +261,12 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
 		Description: description, Goal: goal, ExplorationID: expID,
 		LLMProfileID: active, ActiveLLMProfileID: active,
-		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
-		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
-		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		CoverageEnabled: coverageEnabled,
+		LLMProfileIDs:     append([]int64(nil), opts.LLMProfileIDs...),
+		SourceTaskIDs:     append([]int64(nil), opts.SourceTaskIDs...),
+		CompanyIDs:        append([]int64(nil), opts.CompanyIDs...),
+		DisplayCompanyIDs: append([]int64(nil), opts.displayCompanyIDs...),
+		TimeoutSeconds:    opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
+		CoverageEnabled: coverageEnabled, ScopeBootstrapSuppressed: opts.SuppressScopeBootstrap,
 	}
 	var authJSON any
 	if opts.AuthConfig != nil {
@@ -241,15 +275,19 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		}
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, auth_config)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, authJSON).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, auth_config, scope_bootstrap_suppressed, display_company_ids, cyberspace_request_id, bootstrap_decompose_done)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12::bigint[],NULLIF($13,''),false)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, authJSON, opts.SuppressScopeBootstrap, marshalInt64Array(opts.displayCompanyIDs), opts.CyberspaceRequestID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs); err != nil {
+	if opts.CompanyIDsForDisplay {
+		if err := insertTaskCompanyRelations(tx, t.ID, opts.displayCompanyIDs); err != nil {
+			return nil, err
+		}
+	} else if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -264,6 +302,23 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		t.LLMFailoverState = "ready"
 	}
 	return t, tx.Commit()
+}
+
+func insertTaskCompanyRelations(tx *sql.Tx, taskID int64, companyIDs []int64) error {
+	// Task-company association is represented by kind=company scope today. In
+	// strict cyberspace mode we deliberately do NOT insert that scope; validate
+	// IDs without attaching the company's entire asset inventory.
+	if len(companyIDs) == 0 {
+		return nil
+	}
+	var valid int
+	if err := tx.QueryRow(`SELECT count(*) FROM companies WHERE id=ANY($1::bigint[])`, companyIDs).Scan(&valid); err != nil {
+		return err
+	}
+	if valid != len(companyIDs) {
+		return fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
+	}
+	return nil
 }
 
 func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
@@ -357,15 +412,42 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 	return nil
 }
 
+func marshalInt64Array(ids []int64) string {
+	if len(ids) == 0 {
+		return "{}"
+	}
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func scanInt64Array(raw string) []int64 {
+	var out []int64
+	for _, part := range scanStringArray(raw) {
+		if id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at, COALESCE(auth_config::text,'null'), COALESCE(autopilot,false), COALESCE(autopilot_extensions,0)`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), COALESCE(scope_bootstrap_suppressed,false), first_run_at, deadline_at, COALESCE(auth_config::text,'null'), COALESCE(autopilot,false), COALESCE(autopilot_extensions,0), COALESCE(display_company_ids::text,'{}'), COALESCE(cyberspace_request_id,''), COALESCE(bootstrap_decompose_done,false)`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	var authRaw string
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt, &authRaw, &t.Autopilot, &t.AutopilotExtensions); err != nil {
+	var authRaw, displayCompanyIDs string
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.ScopeBootstrapSuppressed, &t.FirstRunAt, &t.DeadlineAt, &authRaw, &t.Autopilot, &t.AutopilotExtensions, &displayCompanyIDs, &t.CyberspaceRequestID, &t.BootstrapDecomposeDone); err != nil {
 		return nil, err
+	}
+	t.DisplayCompanyIDs = scanInt64Array(displayCompanyIDs)
+	if !t.ScopeBootstrapSuppressed {
+		// Recovery compensation is only used for strict cyberspace tasks; keep
+		// the new marker irrelevant to every existing task type.
+		t.BootstrapDecomposeDone = true
 	}
 	t.AuthConfig = ParseTaskAuth([]byte(authRaw))
 	t.Pinned = t.PinnedAt != nil
@@ -430,6 +512,31 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned))
 		return nil, err
 	}
 	return task, nil
+}
+
+func (d *DB) MarkBootstrapDecomposeDone(taskID int64) error {
+	_, err := d.Exec(`UPDATE tasks SET bootstrap_decompose_done=true WHERE id=$1 AND deleted_at IS NULL`, taskID)
+	return err
+}
+
+// GetTaskByCyberspaceRequest finds the durable task-row idempotency record.
+// Unlike the request lease table, this row is committed with task creation.
+func (d *DB) GetTaskByCyberspaceRequest(requestID string) (*Task, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return nil, nil
+	}
+	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE cyberspace_request_id=$1 AND deleted_at IS NULL`, requestID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := d.hydrateTaskContext(t); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 // GetTask returns one alive task (nil if not found/deleted).

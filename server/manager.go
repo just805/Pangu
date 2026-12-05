@@ -57,18 +57,21 @@ type Task struct {
 	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs      []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs         []int64 `json:"company_ids,omitempty"`
+	DisplayCompanyIDs  []int64 `json:"display_company_ids,omitempty"`
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。DeadlineAt/FirstRunAt 为 unix 秒,0=未设/未运行。
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
-	llmMu                sync.RWMutex
+	TimeoutSeconds           int                    `json:"timeout_seconds"`
+	PlanHeartbeatSeconds     int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
+	CoverageEnabled          bool                   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
+	ScopeBootstrapSuppressed bool                   `json:"scope_bootstrap_suppressed,omitempty"`
+	BootstrapDecomposeDone   bool                   `json:"-"`
+	FirstRunAt               int64                  `json:"first_run_at,omitempty"`
+	DeadlineAt               int64                  `json:"deadline_at,omitempty"`
+	Store                    *pgdb.ExplorationStore `json:"-"`
+	Guard                    *guard.Guard           `json:"-"`
+	notify                   chan struct{}
+	lifecycleMu              sync.RWMutex
+	llmMu                    sync.RWMutex
 
 	// pendingTriggers accumulates the concrete changes (worker done / finding) that
 	// fired planning rounds since the last one consumed them. The debounce coalesces
@@ -150,20 +153,21 @@ func (t *Task) hasPendingFreshDirection() bool {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	Name          string
-	PinnedAt      int64
-	Status        string
-	Paused        bool
-	Queued        bool
-	QueuedAt      int64
-	QueueMode     string
-	CompletedAt   int64
-	FirstRunAt    int64
-	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
-	CategoryName  string
+	Name              string
+	PinnedAt          int64
+	Status            string
+	Paused            bool
+	Queued            bool
+	QueuedAt          int64
+	QueueMode         string
+	CompletedAt       int64
+	FirstRunAt        int64
+	DeadlineAt        int64
+	SourceTaskIDs     []int64
+	CompanyIDs        []int64
+	DisplayCompanyIDs []int64
+	CategoryID        *int64
+	CategoryName      string
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -177,20 +181,21 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:          t.Name,
-		PinnedAt:      t.PinnedAt,
-		Status:        t.Status,
-		Paused:        t.Paused,
-		Queued:        t.Queued,
-		QueuedAt:      t.QueuedAt,
-		QueueMode:     t.QueueMode,
-		CompletedAt:   t.CompletedAt,
-		FirstRunAt:    t.FirstRunAt,
-		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
-		CategoryName:  t.CategoryName,
+		Name:              t.Name,
+		PinnedAt:          t.PinnedAt,
+		Status:            t.Status,
+		Paused:            t.Paused,
+		Queued:            t.Queued,
+		QueuedAt:          t.QueuedAt,
+		QueueMode:         t.QueueMode,
+		CompletedAt:       t.CompletedAt,
+		FirstRunAt:        t.FirstRunAt,
+		DeadlineAt:        t.DeadlineAt,
+		SourceTaskIDs:     append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:        append([]int64(nil), t.CompanyIDs...),
+		DisplayCompanyIDs: append([]int64(nil), t.DisplayCompanyIDs...),
+		CategoryID:        cloneInt64Ptr(t.CategoryID),
+		CategoryName:      t.CategoryName,
 	}
 }
 
@@ -213,6 +218,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.DeadlineAt = state.DeadlineAt
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
+	t.DisplayCompanyIDs = append(t.DisplayCompanyIDs[:0], state.DisplayCompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
 	t.lifecycleMu.Unlock()
@@ -1381,11 +1387,13 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID,
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
-		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
-		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
-		CoverageEnabled: pt.CoverageEnabled,
-		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
+		SourceTaskIDs:     append([]int64(nil), pt.SourceTaskIDs...),
+		CompanyIDs:        append([]int64(nil), pt.CompanyIDs...),
+		DisplayCompanyIDs: append([]int64(nil), pt.DisplayCompanyIDs...),
+		TimeoutSeconds:    pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
+		CoverageEnabled: pt.CoverageEnabled, ScopeBootstrapSuppressed: pt.ScopeBootstrapSuppressed,
+		BootstrapDecomposeDone: pt.BootstrapDecomposeDone,
+		FirstRunAt:             unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), notify: make(chan struct{}, 1),
 	}
 	t.autopilot.Store(pt.Autopilot)
@@ -1720,6 +1728,17 @@ func (m *Manager) SetTaskAutopilot(id string, on bool) (*Task, error) {
 // admission keeps its FIFO timestamp; a task that was explicitly paused and is
 // now re-queued receives a fresh tail position.
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+	return m.applyTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition, false)
+}
+
+// applyTaskAdmissionIfNotPaused additionally requires paused=false in the CAS.
+// Used by cyberspace request recovery, where a user pause racing with startup
+// must win over the pending automatic launch.
+func (m *Manager) applyTaskAdmissionIfNotPaused(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
+	return m.applyTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition, true)
+}
+
+func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, requireNotPaused bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1768,8 +1787,8 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $6 IN ('done','failed','timeout') AND $2 NOT IN ('done','failed','timeout') THEN 0
 	        ELSE autopilot_extensions
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND (NOT $7 OR paused=false)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, requireNotPaused).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)

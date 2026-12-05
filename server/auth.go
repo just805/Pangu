@@ -229,7 +229,7 @@ const (
 	loginFailWindow      = 10 * time.Minute
 	loginLockoutPerIP    = 15 * time.Minute
 	loginGlobalMaxFails  = 30
-	loginGlobalMinIPs    = 5                       // 全局锁要求的最小独立来源数
+	loginGlobalMinIPs    = 5 // 全局锁要求的最小独立来源数
 	loginGlobalWindow    = time.Minute
 	loginGlobalLockout   = 5 * time.Minute
 	loginFailureMinDelay = 300 * time.Millisecond // 失败响应的人为下限，抹平时序差
@@ -409,6 +409,8 @@ var apiKeyAdminSegments = map[string]bool{
 	"skills": true, "agents": true, "prompts": true, "tools": true,
 	"notify": true, "proxypool": true, "c2": true, "listeners": true,
 	"backup": true, "logs": true, "report-templates": true,
+	// 测绘模块不加入 admin 段：查询/历史对 read Key 开放，收藏、导入与建任务
+	// 按 method 要求 write，provider 凭据路由再单独要求 admin（见下）。
 	// 认证面：改密码 / 吊销全部会话 / 吊销当前会话都能直接接管或踢掉管理员。
 	"auth": true,
 }
@@ -431,6 +433,18 @@ func requiredAPIKeyScope(method, path string) string {
 	}
 	if apiKeyAdminSegments[seg] {
 		return db.APIKeyScopeAdmin
+	}
+	if seg == "cyberspace" {
+		// Provider configuration reveals account metadata and controls shared
+		// credentials; only a full-admin API key may read or change it.
+		if strings.HasPrefix(path, "/api/cyberspace/providers") {
+			return db.APIKeyScopeAdmin
+		}
+		// Search is a POST but semantically read-only (it persists a query
+		// snapshot), so read keys may use it. Everything else non-GET is write.
+		if path == "/api/cyberspace/search" {
+			return db.APIKeyScopeRead
+		}
 	}
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:

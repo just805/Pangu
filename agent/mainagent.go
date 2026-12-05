@@ -152,6 +152,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
+	tsx.SetStrictScopeTask(as != nil && as.ScopeBootstrapSuppressed(taskID))
 	tsx.SetNotify(notify)             // 通用唤醒（无专用回调的写操作走它，debounced）
 	tsx.SetResumeTask(resume)         // set_goals 新增目标 → 把已完成/暂停的任务拉回 running
 	tsx.SetNotifyGoal(notifyGoal)     // set_goals 新增目标 → 给 planner 记一条「人新增了目标：…」触发
@@ -160,7 +161,17 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tsx.attributions = m.attributions // Guard 归因 → 概览 guard_attributions 块（nil = 省略）
 	// 领域工具 + 基础默认工具集（Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash）
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
-	base := append(tsx.DropCoverageTools(tsx.MainAgentTools()), actool.DefaultTools()...)
+	mainTools := tsx.MainAgentTools()
+	if tsx.strictScopeTask {
+		filtered := mainTools[:0:0]
+		for _, tool := range mainTools {
+			if tool.Name() != "add_task_scope" && tool.Name() != "add_company_scope" {
+				filtered = append(filtered, tool)
+			}
+		}
+		mainTools = filtered
+	}
+	base := append(tsx.DropCoverageTools(mainTools), actool.DefaultTools()...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), Kind: KindMain})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()

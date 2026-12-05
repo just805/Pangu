@@ -129,6 +129,13 @@ func telegramHTML(m Message) (string, int) {
 		return b.String(), 0
 	}
 	it := m.Items[0]
+	if it.Kind == EventCyberspaceChange {
+		b.WriteString("\n<b>变更</b>：" + telegramEscape(it.Summary))
+		if it.DetailURL != "" {
+			b.WriteString(fmt.Sprintf("\n\n<a href=\"%s\">查看测绘监控</a>", telegramEscapeAttr(it.DetailURL)))
+		}
+		return TruncateHTML(b.String(), telegramTextLimit), 1
+	}
 	if it.IsStatusChange() {
 		b.WriteString(fmt.Sprintf("\n<b>状态变更</b>：%s → %s",
 			telegramEscape(StatusLabel(it.FromStatus)), telegramEscape(StatusLabel(it.ToStatus))))
@@ -162,6 +169,9 @@ func telegramBatchLine(it Item, idx int) string {
 // telegramBatchTitle 渲染汇总消息的标题行。条数用的是**本条实际包含**的条数，
 // 而不是本批总数——否则读者会以为消息头写的数字就是全部。
 func telegramBatchTitle(m Message, items []Item, total int) string {
+	if len(items) > 0 && items[0].Kind == EventCyberspaceChange {
+		return fmt.Sprintf("测绘变更汇总 · 共 %d 条", total)
+	}
 	title := fmt.Sprintf("漏洞汇总 · 共 %d 条", total)
 	if extra := total - len(items); extra > 0 {
 		title += fmt.Sprintf("（显示前 %d 条，其余 %d 条下一条继续）", len(items), extra)

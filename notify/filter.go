@@ -22,6 +22,8 @@ type Filter struct {
 	VulnClassExclude []string `json:"vulnclass_exclude"`
 	// OnStatusChange 决定该渠道是否接收漏洞状态变更事件（仅 realtime 模式有意义）。
 	OnStatusChange bool `json:"on_status_change"`
+	// OnCyberspaceChange 显式接收测绘收藏的资产差异；默认 false，避免给只关心漏洞的存量渠道刷屏。
+	OnCyberspaceChange bool `json:"on_cyberspace_change"`
 }
 
 // ParseFilter 解析渠道过滤配置。
@@ -75,6 +77,9 @@ func Match(f Filter, s Snapshot) bool {
 	// 期望「推送」指的是「发现新漏洞」，而不是流水账式地跟进每个状态流转。
 	if s.Kind == EventFindingStatusChanged && !f.OnStatusChange {
 		return false
+	}
+	if s.Kind == EventCyberspaceChange {
+		return f.OnCyberspaceChange
 	}
 	if !AtLeast(s.Severity, f.MinSeverity) {
 		return false

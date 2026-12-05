@@ -29,20 +29,35 @@ type goalSpec struct {
 //
 // 异步(goroutine)所以调用方立即返回,两条路径行为一致:秒建任务、后台拆目标。
 func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
-	if !s.engine.beginTaskOperation(t.ID) {
-		return
+	_ = s.launchTaskWithResult(t, seedText, seedFirstIntent)
+}
+
+func (s *Server) launchTaskWithResult(t *Task, seedText string, seedFirstIntent bool) error {
+	if s.engine.IsDeleting(t.ID) || !s.engine.beginTaskOperation(t.ID) {
+		return fmt.Errorf("任务正在删除，无法启动")
+	}
+	if t != nil && t.ScopeBootstrapSuppressed {
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		if err := s.ensureCyberspaceInitialGoal(t, taskID); err != nil {
+			s.engine.decInflight(t.ID)
+			return err
+		}
 	}
 	// 建任务时上传的样本只把路径写进了描述：先登记为逆向样本并后台分析，
 	// planner 首轮就能在态势里看到样本，不再让 worker 手工 Bash 解包。
 	s.importAttachmentSamples(t, t.Description+"\n"+seedText)
-	s.seed(t, seedText)
+	if !t.ScopeBootstrapSuppressed {
+		s.seed(t, seedText)
+	}
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)
+		return err
 	}
+	return nil
 }
 
 // goalsDecomposeTimeout 是第 0 轮目标拆解（单条 LLM 调用）的墙钟上限。
@@ -51,6 +66,19 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 const goalsDecomposeTimeout = 5 * time.Minute
 
 func (s *Server) startTaskEngine(t *Task) {
+	if t != nil && t.ScopeBootstrapSuppressed {
+		// Cyberspace lead tasks persist their explicit initial goal
+		// synchronously before admission; do not run the general LLM goal
+		// decomposition a second time. Recovery may reach here before the
+		// request post-processing, so ensure the goal once more.
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		if err := s.ensureCyberspaceInitialGoal(t, taskID); err != nil {
+			log.Printf("[goals] task %s 初始目标未就绪，暂缓 engine: %v", t.ID, err)
+			return
+		}
+		s.engine.Run(s.ctx, t)
+		return
+	}
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
@@ -83,6 +111,14 @@ func (s *Server) startTaskEngine(t *Task) {
 	}
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
+	}
+	if t.ScopeBootstrapSuppressed {
+		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		if err := s.m.pg.MarkBootstrapDecomposeDone(taskID); err != nil {
+			log.Printf("[goals] task %s 标记目标拆解完成失败: %v", t.ID, err)
+		} else {
+			t.BootstrapDecomposeDone = true
+		}
 	}
 	s.engine.Run(s.ctx, t)
 }
@@ -216,8 +252,21 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 			log.Printf("[auto-finish] task %s 复活时重置进度失败: %v", t.ID, err)
 		}
 	}
-	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
-		if !engineWasPaused && !wasPaused && !wasQueued {
+	var admissionErr error
+	if t.ScopeBootstrapSuppressed && mode == "bootstrap" && !requirePaused {
+		admissionErr = s.m.applyTaskAdmissionIfNotPaused(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued)
+	} else {
+		admissionErr = s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued)
+	}
+	if admissionErr != nil {
+		err = admissionErr
+		// If the CAS rejected a concurrent user pause, leave the engine
+		// paused; resuming here would defeat the user's action even though
+		// the DB correctly retained paused=true.
+		taskIDForPause, _ := strconv.ParseInt(t.ID, 10, 64)
+		var nowPaused bool
+		_ = s.m.pg.QueryRow(`SELECT paused FROM tasks WHERE id=$1`, taskIDForPause).Scan(&nowPaused)
+		if !engineWasPaused && !wasPaused && !wasQueued && !nowPaused {
 			s.engine.Resume(t)
 		}
 		return false, err
@@ -427,7 +476,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	// splitter (which shredded URLs / made meaningless 2-way splits).
 	var specs []goalSpec
 	var as *db.AssetStore
-	if s.m != nil {
+	if s.m != nil && !t.ScopeBootstrapSuppressed {
 		as = s.m.Assets()
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)

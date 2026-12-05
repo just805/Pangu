@@ -38,7 +38,8 @@ export interface Task {
   llm_failover_reason?: string;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
-  company_ids?: number[]; // associated company scopes; current company assets join the task at creation
+  company_ids?: number[]; // authorized company scopes; current company assets join the task at creation
+  display_company_ids?: number[]; // reporting-only company associations; never grants scope
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
   // 任务级登录凭据（脱敏视图；未配置为省略）
   auth_config?: TaskAuthConfigView;
@@ -1396,6 +1397,7 @@ export interface NotificationFilter {
   vulnclass_include?: string[]; // 空=全收；非空则要求漏洞类型命中任一关键词（大小写不敏感子串）
   vulnclass_exclude?: string[]; // 命中任一关键词即排除（排除优先于包含）
   on_status_change?: boolean; // 是否也接收漏洞处置状态变更事件
+  on_cyberspace_change?: boolean; // 是否接收测绘收藏的新增/未再出现/字段变化
 }
 
 // NotificationChannel 是一个渠道实例。config 的字段随 kind 而异，

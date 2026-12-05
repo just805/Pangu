@@ -116,6 +116,7 @@ export default function NotifyPage() {
       taskIDsText: (f.task_ids ?? []).join(","),
       assetIDsText: (f.asset_ids ?? []).join(","),
       onStatusChange: f.on_status_change ?? false,
+      onCyberspaceChange: f.on_cyberspace_change ?? false,
     });
     setOpen(true);
   }
@@ -173,6 +174,7 @@ export default function NotifyPage() {
       task_ids: parseIDs(form.taskIDsText),
       asset_ids: parseIDs(form.assetIDsText),
       on_status_change: form.onStatusChange,
+      on_cyberspace_change: form.onCyberspaceChange,
     };
   }
 
@@ -592,6 +594,14 @@ export default function NotifyPage() {
                       aria-label="接收状态变更"
                     />
                     漏洞处置状态变更时也推送（仅实时模式）
+                  </div>
+                  <div className="flex items-center gap-2 text-sm">
+                    <Switch
+                      checked={form.onCyberspaceChange}
+                      onCheckedChange={(v) => setF({ onCyberspaceChange: v })}
+                      aria-label="接收测绘资产变更"
+                    />
+                    网络空间测绘收藏发生新增/未再出现/字段变化时推送
                   </div>
                 </div>
               </div>

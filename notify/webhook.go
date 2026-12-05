@@ -76,6 +76,12 @@ type webhookItem struct {
 	DetailURL     string
 	FromStatus    string
 	ToStatus      string
+	Kind          string
+	FavoriteID    int64
+	FavoriteName  string
+	AddedCount    int
+	RemovedCount  int
+	ChangedCount  int
 	// StatusLabel 是状态变更的可读描述，如「待处理 → 已修复」；非状态变更时为空。
 	StatusLabel string
 }
@@ -214,6 +220,12 @@ func newWebhookTemplateData(m Message) webhookTemplateData {
 			DetailURL:     it.DetailURL,
 			FromStatus:    it.FromStatus,
 			ToStatus:      it.ToStatus,
+			Kind:          it.Kind,
+			FavoriteID:    it.FavoriteID,
+			FavoriteName:  it.FavoriteName,
+			AddedCount:    it.AddedCount,
+			RemovedCount:  it.RemovedCount,
+			ChangedCount:  it.ChangedCount,
 		}
 		if it.IsStatusChange() {
 			wi.StatusLabel = StatusLabel(it.FromStatus) + " → " + StatusLabel(it.ToStatus)

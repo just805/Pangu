@@ -398,7 +398,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					if !t.strictScopeTask {
+						_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					}
 				}
 			}
 
@@ -790,6 +792,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// reverse_decompile：agent 自行触发 jadx/ILSpy/asar/Ghidra 反编译（异步），
 		// 拿到源码级证据，不必等人工在「逆向」页点按钮。
 		t.reverseDecompile(),
+		// 测绘查询与线索导入：只登记资产，不扩大 task_scope。
+		t.searchCyberspace(), t.importCyberspaceAssets(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
@@ -855,6 +859,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.reverseSandboxRun(),
 		// reverse_decompile：人工在环路上也可触发反编译（与逆向页按钮同源）。
 		t.reverseDecompile(),
+		// 网络空间测绘：查询并导入为当前任务线索，不隐式扩大授权范围。
+		t.searchCyberspace(), t.importCyberspaceAssets(),
 	}
 }
 

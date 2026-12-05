@@ -11,14 +11,14 @@ import (
 
 // TestMgmtAPI exercises the PostgreSQL-backed management API through the real mux.
 func TestMgmtAPI(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
+	m, err := NewManager(testDir(t), "")
 	if err != nil {
 		t.Skipf("database unavailable (%v) — skipping management API test", err)
 	}
 	if m.pg == nil {
 		t.Skip("postgres unavailable — skipping management API test")
 	}
-	td := t.TempDir()
+	td := testDir(t)
 	s := New(context.Background(), m, td, td, td)
 	h := s.Handler()
 	tok, err := signJWT(s.currentJWTKey())

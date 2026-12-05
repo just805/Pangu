@@ -177,6 +177,13 @@ func feishuButton(label, url string) map[string]any {
 // 的字段一律过 markdownText（单行化 + 转义）——否则一条漏洞标题就能在
 // 飞书里变成可点击的外链。
 func feishuItemLines(it Item) string {
+	if it.Kind == EventCyberspaceChange {
+		out := fmt.Sprintf("**%s**", markdownText(it.Title(), 0))
+		if it.Summary != "" {
+			out += "\n**变更**：" + markdownText(it.Summary, 300)
+		}
+		return out
+	}
 	out := fmt.Sprintf("**%s · %s**", SeverityLabel(it.Severity), markdownText(it.Title(), 0))
 	if it.IsStatusChange() {
 		out += fmt.Sprintf("\n**状态变更**：%s → %s",

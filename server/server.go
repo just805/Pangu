@@ -214,6 +214,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if m.pg != nil {
 		// 周期任务调度（M-06）：只新建任务，永不触发复测。
 		s.startScheduleLoop()
+		// 测绘收藏监控：只查询/比对并发送变更通知，不自动扫描或建任务。
+		s.startCyberspaceMonitorLoop()
+		s.wireCyberspaceAgent()
 		agent.SetPromptOverride(func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
 			if err != nil || a == nil {
@@ -360,6 +363,10 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+			// Strict cyberspace tasks admitted just before a crash may still
+			// lack their first decomposed goal. Finish that one-time bootstrap
+			// before planner loops can make a goalless terminal decision.
+			s.restoreCyberspaceBootstrap(t)
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1687,6 +1694,15 @@ func (s *Server) seed(t *Task, text string) {
 // origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
 // a failure just falls back to the normal planner-driven flow.
 func (s *Server) seedFirstIntent(t *Task) {
+	// Recovery and duplicate responses may call launch compensation more than
+	// once. Never add a second seed after the first intent (including one the
+	// worker already claimed) exists.
+	if has, err := t.Store.HasActiveIntent(); err == nil && has {
+		return
+	}
+	if count, err := t.Store.CountFinishedIntents(); err == nil && count > 0 {
+		return
+	}
 	// v0.4.46：种子意图只适用于简单任务——描述+目标合计 ≤200 字符时才下发。
 	// 复杂任务（如渗透测试全流程描述动辄上千字）让 planner 拆解成 3-5 条具体
 	// 意图，不生成「做整个任务」的种子——否则 worker 收到等于收到整个任务。

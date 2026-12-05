@@ -52,6 +52,10 @@ func htmlBody(m Message, maxRunes int) string {
 // htmlBatchIntro 渲染汇总邮件开头：条数与级别分布。
 func htmlBatchIntro(m Message) string {
 	var b strings.Builder
+	if len(m.Items) > 0 && m.Items[0].Kind == EventCyberspaceChange {
+		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 12px;">网络空间测绘变更 %d 条</h2>`, len(m.Items))
+		return b.String()
+	}
 	if m.WindowMinutes > 0 {
 		fmt.Fprintf(&b, `<h2 style="font-size:16px;margin:0 0 4px;">近 %d 分钟新增 %d 个漏洞</h2>`, m.WindowMinutes, len(m.Items))
 	} else {
@@ -83,6 +87,17 @@ func htmlItem(it Item, full bool) string {
 		fmt.Fprintf(&b, `<div style="border-left:4px solid %s;padding:8px 0 8px 12px;margin-bottom:12px;">`, color)
 	} else {
 		fmt.Fprintf(&b, `<div style="border-left:3px solid %s;padding:4px 0 4px 10px;margin-bottom:8px;">`, color)
+	}
+	if it.Kind == EventCyberspaceChange {
+		fmt.Fprintf(&b, `<div style="font-weight:600;">%s</div>`, htmlEscape(it.Title()))
+		if it.Summary != "" {
+			fmt.Fprintf(&b, `<div>%s</div>`, htmlEscape(it.Summary))
+		}
+		if it.DetailURL != "" {
+			fmt.Fprintf(&b, `<div style="margin-top:6px;"><a href="%s">查看测绘监控</a></div>`, htmlEscapeAttr(it.DetailURL))
+		}
+		b.WriteString(`</div>`)
+		return b.String()
 	}
 	fmt.Fprintf(&b, `<div style="font-weight:600;">%s &middot; %s</div>`,
 		htmlEscape(SeverityLabel(it.Severity)), htmlEscape(it.Title()))
