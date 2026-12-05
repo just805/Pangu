@@ -95,12 +95,17 @@ export function ImportDialog({
   const [previewing, setPreviewing] = React.useState(false);
   const [createdTaskID, setCreatedTaskID] = React.useState<number | null>(null);
   const requestID = React.useRef("");
+  const selectionsRef = React.useRef(selections);
+
+  React.useEffect(() => {
+    selectionsRef.current = selections;
+  }, [selections]);
 
   React.useEffect(() => {
     if (!open) return;
     setResult(null);
     setPreview(null);
-    setSelectionSnapshot(selections);
+    setSelectionSnapshot(selectionsRef.current);
     setCreatedTaskID(null);
     setAuthorized(false);
     setAddScope(false);
@@ -169,7 +174,7 @@ export function ImportDialog({
     setSubmitting(true);
     try {
       if (mode === "task") {
-        const group = groupSelections(selections)[0];
+        const group = groupSelections(selectionSnapshot)[0];
         const resp = await api.cyberspaceCreateTask({
           request_id: requestID.current,
           batch_id: group.batchID,
@@ -310,12 +315,12 @@ export function ImportDialog({
                   <Label>任务超时（分钟，0=不限）</Label>
                   <Input type="number" min={0} max={10080} value={timeoutMinutes} onChange={(e) => setTimeoutMinutes(Math.max(0, Number(e.target.value)))} />
                 </div>
-                <label className="flex items-start gap-2 text-xs">
-                  <Checkbox checked={seedFirstIntent} onCheckedChange={(v) => setSeedFirstIntent(v === true)} />
+                <label htmlFor="cyberspace-seed-intent" className="flex items-start gap-2 text-xs">
+                  <Checkbox id="cyberspace-seed-intent" checked={seedFirstIntent} onCheckedChange={(v) => setSeedFirstIntent(v === true)} />
                   <span>创建后直接下发种子意图（否则先进行第 0 轮目标拆解）</span>
                 </label>
-                <label className="flex items-start gap-2 text-xs">
-                  <Checkbox checked={startPaused} onCheckedChange={(v) => setStartPaused(v === true)} />
+                <label htmlFor="cyberspace-start-paused" className="flex items-start gap-2 text-xs">
+                  <Checkbox id="cyberspace-start-paused" checked={startPaused} onCheckedChange={(v) => setStartPaused(v === true)} />
                   <span>保存为暂停任务，不立即拆解/进入调度；之后可在任务页手动“继续”，并发满时仍按现有队列等待。</span>
                 </label>
               </div>
@@ -356,36 +361,36 @@ export function ImportDialog({
                 </div>
               </div>
               {((mode === "task") || taskID) && (
-                <label className="flex items-start gap-2 text-sm">
-                  <Checkbox checked={authorized} onCheckedChange={(v) => setAuthorized(v === true)} />
+                <label htmlFor="cyberspace-authorized" className="flex items-start gap-2 text-sm">
+                  <Checkbox id="cyberspace-authorized" checked={authorized} onCheckedChange={(v) => setAuthorized(v === true)} />
                   <span>我确认所选目标均属于本次已授权测试范围，并理解域名范围的匹配语义。</span>
                 </label>
               )}
               {((mode === "task") || taskID) && (
-                <label className="flex items-start gap-2 text-sm">
-                  <Checkbox checked={addScope} onCheckedChange={(v) => setAddScope(v === true)} disabled={!authorized} />
+                <label htmlFor="cyberspace-add-scope" className="flex items-start gap-2 text-sm">
+                  <Checkbox id="cyberspace-add-scope" checked={addScope} onCheckedChange={(v) => setAddScope(v === true)} disabled={!authorized} />
                   <span>同时把所选主机/IP 加入任务授权范围（默认精确主机；不会自动加入整段 C 段）。</span>
                 </label>
               )}
               {addScope && (
-                <label className="ml-6 flex items-start gap-2 text-xs">
-                  <Checkbox checked={rootScope} onCheckedChange={(v) => setRootScope(v === true)} />
+                <label htmlFor="cyberspace-root-scope" className="ml-6 flex items-start gap-2 text-xs">
+                  <Checkbox id="cyberspace-root-scope" checked={rootScope} onCheckedChange={(v) => setRootScope(v === true)} />
                   <span>对域名使用根域范围（同根域及其子域均可能被视为范围内）。不勾选则只加入完整主机名。</span>
                 </label>
               )}
               {companyID && (
                 <div className="space-y-2 border-t border-amber-500/20 pt-2">
-                  <label className="flex items-start gap-2 text-sm">
-                    <Checkbox checked={companyAuthorized} onCheckedChange={(v) => setCompanyAuthorized(v === true)} />
+                  <label htmlFor="cyberspace-company-authorized" className="flex items-start gap-2 text-sm">
+                    <Checkbox id="cyberspace-company-authorized" checked={companyAuthorized} onCheckedChange={(v) => setCompanyAuthorized(v === true)} />
                     <span>我确认该企业及所选目标的企业级授权，理解企业范围会影响资产归属。</span>
                   </label>
-                  <label className="flex items-start gap-2 text-sm">
-                    <Checkbox checked={addCompanyScope} onCheckedChange={(v) => setAddCompanyScope(v === true)} disabled={!companyAuthorized} />
+                  <label htmlFor="cyberspace-add-company-scope" className="flex items-start gap-2 text-sm">
+                    <Checkbox id="cyberspace-add-company-scope" checked={addCompanyScope} onCheckedChange={(v) => setAddCompanyScope(v === true)} disabled={!companyAuthorized} />
                     <span>同时把 IP 或显式根域同步到企业范围；默认不写任何企业范围。</span>
                   </label>
                   {addCompanyScope && (
-                    <label className="ml-6 flex items-start gap-2 text-xs">
-                      <Checkbox checked={companyRoot} onCheckedChange={(v) => setCompanyRoot(v === true)} />
+                    <label htmlFor="cyberspace-company-root-scope" className="ml-6 flex items-start gap-2 text-xs">
+                      <Checkbox id="cyberspace-company-root-scope" checked={companyRoot} onCheckedChange={(v) => setCompanyRoot(v === true)} />
                       <span>确认把所选域名扩大为企业根域范围（同根域及子域）。不勾选时，域名行不会写入企业范围并会显示警告。</span>
                     </label>
                   )}

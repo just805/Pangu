@@ -109,7 +109,7 @@ function ProviderCard({ provider, onChanged }: { provider: CyberspaceProvider; o
               {provider.enabled && <Badge>已启用</Badge>}
             </CardTitle>
             <CardDescription className="mt-1 break-all text-xs">
-              {provider.api_key_hint || "尚未保存密钥"}
+              {provider.api_key_hint ?? "尚未保存密钥"}
               {provider.last_test_message ? ` · ${provider.last_test_message}` : ""}
             </CardDescription>
           </div>

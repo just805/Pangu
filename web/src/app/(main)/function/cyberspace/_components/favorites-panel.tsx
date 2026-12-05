@@ -194,8 +194,8 @@ export function FavoritesPanel({
               <Label>数据源</Label>
               <div className="flex flex-wrap gap-3">
                 {["fofa", "hunter", "quake", "zoomeye", "shodan"].map((p) => (
-                  <label key={p} className="flex items-center gap-1.5 text-sm">
-                    <Checkbox checked={providers.includes(p)} onCheckedChange={(v) => setProviders((prev) => v ? [...new Set([...prev, p])] : prev.filter((x) => x !== p))} /> {p}
+                  <label key={p} htmlFor={`favorite-provider-${p}`} className="flex items-center gap-1.5 text-sm">
+                    <Checkbox id={`favorite-provider-${p}`} checked={providers.includes(p)} onCheckedChange={(v) => setProviders((prev) => v ? [...new Set([...prev, p])] : prev.filter((x) => x !== p))} /> {p}
                   </label>
                 ))}
               </div>
@@ -223,7 +223,7 @@ export function FavoritesPanel({
                 </Select>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm"><Switch checked={monitor} onCheckedChange={setMonitor} /> 开启周期监控</label>
+            <label htmlFor="favorite-monitor" className="flex items-center gap-2 text-sm"><Switch id="favorite-monitor" checked={monitor} onCheckedChange={setMonitor} /> 开启周期监控</label>
             <p className="text-muted-foreground text-xs">监控只查询并比较结果，不自动扫描或创建任务。“未再出现”仅表示本次查询未返回，不代表资产已下线。</p>
           </div>
           <DialogFooter className="shrink-0 border-t pt-3"><Button variant="outline" onClick={() => setCreating(false)}>取消</Button><Button onClick={saveFavorite}>保存</Button></DialogFooter>

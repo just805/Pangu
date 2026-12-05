@@ -189,8 +189,9 @@ export default function CyberspacePage() {
             <CardContent className="space-y-3 pt-5">
               <div className="flex flex-wrap gap-3">
                 {providers.map((p) => (
-                  <label key={p.name} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${!p.enabled || !p.api_key_set ? "opacity-50" : ""}`} title={!p.enabled ? "数据源已禁用" : !p.api_key_set ? "尚未配置 API Key" : undefined}>
+                  <label key={p.name} htmlFor={`cyberspace-provider-${p.name}`} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${!p.enabled || !p.api_key_set ? "opacity-50" : ""}`} title={!p.enabled ? "数据源已禁用" : !p.api_key_set ? "尚未配置 API Key" : undefined}>
                     <Checkbox
+                      id={`cyberspace-provider-${p.name}`}
                       checked={selectedProviders.includes(p.name)}
                       disabled={!p.enabled || !p.api_key_set}
                       onCheckedChange={(v) => setSelectedProviders((prev) => v ? [...new Set([...prev, p.name])] : prev.filter((x) => x !== p.name))}
@@ -205,7 +206,7 @@ export default function CyberspacePage() {
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-muted-foreground">语法示例：</span>
-                {examples.map((example) => <button key={example} className="rounded bg-muted px-1.5 py-0.5 font-mono hover:bg-muted/70" onClick={() => setQuery(example)}>{example}</button>)}
+                {examples.map((example) => <button type="button" key={example} className="rounded bg-muted px-1.5 py-0.5 font-mono hover:bg-muted/70" onClick={() => setQuery(example)}>{example}</button>)}
                 <span className="text-muted-foreground">不同引擎语法不通用，示例按所选源取交集展示。</span>
               </div>
             </CardContent>
@@ -270,5 +271,5 @@ export default function CyberspacePage() {
 }
 
 function HistoryIcon() {
-  return <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-1 size-3.5"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></svg>;
+  return <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-1 size-3.5" aria-hidden="true"><title>历史批次</title><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" /></svg>;
 }
