@@ -73,6 +73,7 @@ function FindingDetailInner() {
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
   const [exporting, setExporting] = React.useState(false);
+  const [exportingPoc, setExportingPoc] = React.useState(false);
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("overview");
@@ -178,6 +179,25 @@ function FindingDetailInner() {
           >
             {exporting ? <Spinner data-icon="inline-start" /> : <FileDownIcon />} {exporting ? "导出中…" : "导出 Word"}
           </Button>
+          <Button
+            size="sm"
+            variant="default"
+            disabled={exportingPoc}
+            title="下载完整证据、报告、流量及显式关联到本漏洞的脚本/附件"
+            onClick={async () => {
+              setExportingPoc(true);
+              try {
+                await api.downloadFindingPocZip(finding.id);
+                toast.success("PoC 证据包已开始下载");
+              } catch (e) {
+                toast.error(`PoC 包下载失败：${(e as Error).message}`);
+              } finally {
+                setExportingPoc(false);
+              }
+            }}
+          >
+            {exportingPoc ? <Spinner data-icon="inline-start" /> : <FileDownIcon />} {exportingPoc ? "打包中…" : "下载 PoC 包"}
+          </Button>
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
           {finding.inherited && finding.source_task_id && (
@@ -219,7 +239,7 @@ function FindingDetailInner() {
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
-                    <EvidenceView text={finding.evidence} className="max-h-[60vh] overflow-y-auto pr-1" />
+                    <EvidenceView text={finding.evidence} className="pr-1" />
                   ) : (
                     <p className="text-muted-foreground text-sm">（无证据）</p>
                   )}

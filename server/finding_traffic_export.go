@@ -20,11 +20,11 @@ import (
 // （Authorization/Cookie 等）不应随包外泄——头名与请求形状保留，证据链仍可读、
 // 可复核，只是值不带走。
 var redactedHeaders = map[string]bool{
-	"Authorization":       true,
-	"Cookie":              true,
-	"Set-Cookie":          true,
-	"Proxy-Authorization": true,
-	"X-Api-Key":           true,
+	"authorization":       true,
+	"cookie":              true,
+	"set-cookie":          true,
+	"proxy-authorization": true,
+	"x-api-key":           true,
 }
 
 // redactHead 对原始请求/响应头块做行级脱敏：命中敏感头名的行把值替换为
@@ -35,11 +35,48 @@ func redactHead(head string) string {
 	}
 	lines := strings.Split(head, "\n")
 	for i, ln := range lines {
-		if c := strings.Index(ln, ":"); c > 0 && redactedHeaders[strings.TrimSpace(ln[:c])] {
+		if c := strings.Index(ln, ":"); c > 0 && redactedHeaders[strings.ToLower(strings.TrimSpace(ln[:c]))] {
 			lines[i] = ln[:c] + ": [REDACTED]"
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func redactTrafficSnapshot(snapshot db.TrafficEvidenceSnapshot) db.TrafficEvidenceSnapshot {
+	snapshot.URL = sanitizePocSourceURL(snapshot.URL, true)
+	snapshot.ReqHead = redactTrafficHead(snapshot.ReqHead)
+	snapshot.RespHead = redactHead(snapshot.RespHead)
+	return snapshot
+}
+
+func redactTrafficHead(head string) string {
+	head = redactHead(head)
+	lines := strings.Split(head, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), ":") {
+			continue
+		}
+		// Request line: METHOD <whitespace> target <whitespace> HTTP/version.
+		// Locate the version field rather than assuming exactly one space.
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.HasPrefix(fields[len(fields)-1], "HTTP/") {
+			method, target, version := fields[0], fields[1], fields[len(fields)-1]
+			lines[i] = method + " " + redactRequestTarget(target) + " " + version
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func redactRequestTarget(target string) string {
+	if target == "" || target == "*" {
+		return target
+	}
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		return sanitizePocSourceURL(target, true)
+	}
+	// Origin-form targets are relative URLs. Anything opaque or with an
+	// unexpected scheme/host cannot be scrubbed safely and is removed whole.
+	return sanitizePocSourceURL(target, true)
 }
 
 func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool) error {
@@ -52,7 +89,6 @@ func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage str
 }
 
 func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool) error {
-	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	used := map[string]int{}
 	for _, f := range findings {
 		base := report.FindingFilename(f)
@@ -61,60 +97,85 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		w, err := zw.Create(name)
+		if err := writeFindingZipEntry(zw, f, name, stage, now, redact); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeFindingZipEntry writes one finding's Markdown and traffic evidence under
+// the caller-selected Markdown name. Batch exports keep their collision-safe
+// names; the single-finding PoC package uses the stable "finding.md".
+func writeFindingZipEntry(zw *zip.Writer, f *db.DBFinding, markdownName, stage string, now time.Time, redact bool) error {
+	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
+	w, err := zw.Create(markdownName)
+	if err != nil {
+		return err
+	}
+	// 带 BOM：Windows 记事本/部分编辑器默认按 ANSI(GBK) 打开无 BOM 的 UTF-8，
+	// 中文正文会整段乱码。Markdown 本身允许 BOM。Markdown 的流量索引也必须使用
+	// 脱敏后的 URL，否则只改报文与 binding manifest 仍会泄漏 query/userinfo。
+	markdownFinding := f
+	if redact {
+		fCopy := *f
+		fCopy.TrafficBindings = append([]db.FindingTrafficBinding(nil), f.TrafficBindings...)
+		for i := range fCopy.TrafficBindings {
+			fCopy.TrafficBindings[i].Snapshot = redactTrafficSnapshot(fCopy.TrafficBindings[i].Snapshot)
+		}
+		markdownFinding = &fCopy
+	}
+	if _, err = io.WriteString(w, "\xef\xbb\xbf"+report.SingleFindingMarkdown(markdownFinding, now)); err != nil {
+		return err
+	}
+	for _, b := range f.TrafficBindings {
+		prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
+		w, err := zw.Create(prefix + "manifest.json")
 		if err != nil {
 			return err
 		}
-		// 带 BOM：Windows 记事本/部分编辑器默认按 ANSI(GBK) 打开无 BOM 的 UTF-8，
-		// 中文正文会整段乱码。Markdown 本身允许 BOM。
-		if _, err = io.WriteString(w, "\xef\xbb\xbf"+report.SingleFindingMarkdown(f, now)); err != nil {
+		binding := b
+		if redact {
+			binding.Snapshot = redactTrafficSnapshot(binding.Snapshot)
+		}
+		if err = json.NewEncoder(w).Encode(binding); err != nil {
 			return err
 		}
-		for _, b := range f.TrafficBindings {
-			prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
-			w, err := zw.Create(prefix + "manifest.json")
-			if err != nil {
-				return err
-			}
-			if err = json.NewEncoder(w).Encode(b); err != nil {
-				return err
-			}
-			for _, side := range []string{"request", "response"} {
-				if err := func() error {
-					body, _, err := store.OpenBody(b.Snapshot, side)
-					if err != nil {
-						return err
-					}
-					defer body.Close()
-					w, err := zw.Create(prefix + side + ".http")
-					if err != nil {
-						return err
-					}
-					head := b.Snapshot.ReqHead
-					if side == "response" {
-						head = b.Snapshot.RespHead
-					}
-					if redact {
-						head = redactHead(head)
-					}
-					if _, err = io.WriteString(w, strings.TrimRight(head, "\r\n")+"\n\n"); err != nil {
-						return err
-					}
-					if _, err = io.Copy(w, body); err != nil {
-						return err
-					}
-					if _, err = body.Seek(0, io.SeekStart); err != nil {
-						return err
-					}
-					w, err = zw.Create(prefix + side + ".bin")
-					if err != nil {
-						return err
-					}
-					_, err = io.Copy(w, body)
-					return err
-				}(); err != nil {
+		for _, side := range []string{"request", "response"} {
+			if err := func() error {
+				body, _, err := store.OpenBody(b.Snapshot, side)
+				if err != nil {
 					return err
 				}
+				defer body.Close()
+				w, err := zw.Create(prefix + side + ".http")
+				if err != nil {
+					return err
+				}
+				head := b.Snapshot.ReqHead
+				if side == "response" {
+					head = b.Snapshot.RespHead
+				}
+				if redact {
+					head = redactTrafficHead(head)
+				}
+				if _, err = io.WriteString(w, strings.TrimRight(head, "\r\n")+"\n\n"); err != nil {
+					return err
+				}
+				if _, err = io.Copy(w, body); err != nil {
+					return err
+				}
+				if _, err = body.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+				w, err = zw.Create(prefix + side + ".bin")
+				if err != nil {
+					return err
+				}
+				_, err = io.Copy(w, body)
+				return err
+			}(); err != nil {
+				return err
 			}
 		}
 	}

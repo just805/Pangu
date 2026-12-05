@@ -728,6 +728,36 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+  // 单漏洞 PoC/证据 ZIP：完整 evidence、report、流量及显式关联到该 finding 的附件。
+  downloadFindingPocZip: async (id: number | string, opts?: { redactHeaders?: boolean }) => {
+    const p = new URLSearchParams({ format: "poc-zip", scope: "selected", ids: String(id) });
+    if (opts?.redactHeaders) p.set("redact_headers", "1");
+    const token = getToken();
+    const r = await fetch(`/api/exploration/findings/export?${p.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (r.status === 401) {
+      if (typeof window !== "undefined") {
+        auth.clearToken();
+        window.location.href = "/login";
+      }
+      throw new Error("未授权");
+    }
+    if (!r.ok) {
+      let message = `PoC 包下载失败（HTTP ${r.status}）`;
+      try {
+        const payload = (await r.json()) as { error?: unknown };
+        if (typeof payload.error === "string" && payload.error.trim()) message = payload.error.trim();
+      } catch {
+        // 保留状态码错误；网关可能返回非 JSON 响应。
+      }
+      throw Object.assign(new Error(message), { status: r.status });
+    }
+    const blob = await r.blob();
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    triggerBlobDownload(blob, match?.[1] ?? `pangu-finding-${id}-poc.zip`);
+  },
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,

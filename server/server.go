@@ -2174,9 +2174,17 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if format == "poc-zip" && (scope != "selected" || len(ids) != 1) {
+		writeErr(w, 400, "poc-zip 仅支持 scope=selected 且恰好一个 finding id")
+		return
+	}
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if format == "poc-zip" && len(fs) == 0 {
+		writeErr(w, 404, "finding not found")
 		return
 	}
 
@@ -2186,7 +2194,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(stage)
-	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip"); err != nil {
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip" || format == "poc-zip"); err != nil {
 		evidenceError(w, err)
 		return
 	}
@@ -2201,12 +2209,18 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
 		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
-	case "md-zip":
+	case "md-zip", "poc-zip":
 		path := filepath.Join(stage, "findings.zip")
 		// redact_headers=1：目标会话凭据头（Authorization/Cookie 等）以
 		// [REDACTED] 落包——导出物外发时凭据不外泄。默认关（保持原样重放能力）。
 		redact := q.Get("redact_headers") == "1"
-		if err := buildFindingsEvidenceZip(path, fs, stage, now, redact); err != nil {
+		if format == "poc-zip" {
+			if err := s.buildFindingPocZip(path, fs[0], stage, now, redact, defaultPocExportLimits()); err != nil {
+				log.Printf("[finding-poc] finding=%d export failed: %v", fs[0].ID, err)
+				writeErr(w, 500, "PoC 证据包生成失败，请查看服务端日志")
+				return
+			}
+		} else if err := buildFindingsEvidenceZip(path, fs, stage, now, redact); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2216,7 +2230,11 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-		setDownload("application/zip", "findings-"+stamp+".zip")
+		downloadName := "findings-" + stamp + ".zip"
+		if format == "poc-zip" {
+			downloadName = fmt.Sprintf("pangu-finding-%d-poc-%s.zip", fs[0].ID, stamp)
+		}
+		setDownload("application/zip", downloadName)
 		http.ServeContent(w, r, "findings.zip", now, file)
 	case "docx-zip":
 		// 批量 Word 导出（v0.4.48）：每条漏洞生成独立 .docx 并打包 zip。

@@ -18,6 +18,7 @@ func TestRequiredAPIKeyScope(t *testing.T) {
 		{http.MethodGet, "/api/tasks", db.APIKeyScopeRead, "任务列表只读"},
 		{http.MethodHead, "/api/stats", db.APIKeyScopeRead, "HEAD 同 GET"},
 		{http.MethodGet, "/api/findings/12", db.APIKeyScopeRead, "发现详情只读"},
+		{http.MethodGet, "/api/exploration/findings/export?format=poc-zip&ids=12", db.APIKeyScopeRead, "PoC 证据包是只读导出"},
 
 		// 业务写
 		{http.MethodPost, "/api/tasks", db.APIKeyScopeWrite, "建任务属业务写"},

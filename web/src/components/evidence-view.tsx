@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 // 解析，不改数据：
 //   - '# ' 开头        → 小节标题（主色、上边距分隔）
 //   - ``` 围栏          → 代码块
-//   - '{' 开头的长行    → 尝试 JSON 美化（parse 失败原样），超长默认折叠到 12 行
+//   - '{' 开头的长行    → 尝试 JSON 美化（parse 失败原样），默认完整显示，可手动收起
 //   - 其余行            → 等宽段落（保留 curl 命令原样）
 // agent 有时把换行写成字面 "\n"（两个字符），整段证据挤成一行，页面上就是
 // 露着 "\n" 的文字墙。仅当字面 \n 比真实换行多时才还原，避免误伤 JSON 字符串
@@ -108,7 +108,7 @@ function JsonBlock({ raw }: { raw: string }) {
       return raw;
     }
   }, [raw]);
-  const [expanded, setExpanded] = React.useState(false);
+  const [expanded, setExpanded] = React.useState(true);
   const lines = pretty.split("\n");
   const clipped = !expanded && lines.length > 12;
   return (
