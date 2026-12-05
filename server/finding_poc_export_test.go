@@ -152,6 +152,198 @@ func TestFindingPocZipContainsEvidenceTrafficAndScopedArtifacts(t *testing.T) {
 	}
 }
 
+func TestFindingPocZipCollectsOnlyExplicitlyReferencedPython(t *testing.T) {
+	s, recorded, _ := trafficEvidenceServer(t)
+	f, err := s.m.pg.GetFinding(recorded.FindingID)
+	if err != nil || f == nil || f.TaskID == nil {
+		t.Fatalf("reload finding: %+v err=%v", f, err)
+	}
+	taskID := *f.TaskID
+	root := filepath.Join(s.m.dir, "tasks", fmt.Sprint(taskID))
+	scriptRel := filepath.Join("i42", "exploit.py")
+	scriptAbs := filepath.Join(root, scriptRel)
+	if err := os.MkdirAll(filepath.Dir(scriptAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "print('referenced exploit')\n"
+	if err := os.WriteFile(scriptAbs, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(scriptAbs), "requirements.txt"), []byte("requests==2.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "unreferenced.py"), []byte("must-not-pack\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	outsideScript := filepath.Join(outsideDir, "outside.py")
+	if err := os.WriteFile(outsideScript, []byte("outside-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.Evidence = "运行 `i42/exploit.py`；远程 https://example.invalid/remote.py 不下载；目录外 " + outsideScript + " 不读取；缺失 missing.py"
+	f.Report = "报告中没有其它本地脚本路径"
+	stage := t.TempDir()
+	var zipBytes bytes.Buffer
+	if err := s.writeFindingPocZip(&zipBytes, f, stage, time.Now(), false, defaultPocExportLimits()); err != nil {
+		t.Fatal(err)
+	}
+	entries := readZipTestEntries(t, zipBytes.Bytes())
+	scriptZip := "scripts/i42/exploit.py"
+	if got := string(entries[scriptZip]); got != script {
+		t.Fatalf("script content=%q", got)
+	}
+	if got := string(entries["scripts/i42/requirements.txt"]); got != "requests==2.0.0\n" {
+		t.Fatalf("requirements content=%q", got)
+	}
+	for name := range entries {
+		if strings.Contains(name, "unreferenced.py") || strings.Contains(name, "outside.py") || strings.Contains(name, "remote.py") {
+			t.Fatalf("unexpected script entry: %s", name)
+		}
+	}
+	var manifest findingPocManifest
+	if err := json.Unmarshal(entries["manifest.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	byRef := map[string]findingPocArtifactManifest{}
+	for _, a := range manifest.Artifacts {
+		byRef[a.Reference] = a
+	}
+	if got := byRef["i42/exploit.py"]; got.Status != "included" || got.SourceKind != "referenced_python" || got.Path != scriptZip {
+		t.Fatalf("referenced script manifest=%+v", got)
+	}
+	if got := byRef["https://example.invalid/remote.py"]; got.ReasonCode != "remote_reference" {
+		t.Fatalf("remote manifest=%+v", got)
+	}
+	if got := byRef[outsideScript]; got.ReasonCode != "outside_task" {
+		t.Fatalf("outside manifest=%+v", got)
+	}
+	if got := byRef["missing.py"]; got.Status != "skipped" || got.ReasonCode == "" {
+		t.Fatalf("missing manifest=%+v", got)
+	}
+
+	f.Evidence = "运行：i42/exploit.py；python --script=i42/exploit.py 等价"
+	zipBytes.Reset()
+	if err := s.writeFindingPocZip(&zipBytes, f, stage, time.Now(), false, defaultPocExportLimits()); err != nil {
+		t.Fatal(err)
+	}
+	entries = readZipTestEntries(t, zipBytes.Bytes())
+	if got := string(entries[scriptZip]); got != script {
+		t.Fatalf("prefixed script reference not resolved: %q", got)
+	}
+	if _, ok := entries["scripts/i42/requirements.txt"]; !ok {
+		t.Fatal("requirements missing after prefixed script reference")
+	}
+
+	// An absolute path inside the current task is accepted; one outside is not.
+	f.Evidence = scriptAbs
+	f.Report = ""
+	zipBytes.Reset()
+	if err := s.writeFindingPocZip(&zipBytes, f, stage, time.Now(), false, defaultPocExportLimits()); err != nil {
+		t.Fatal(err)
+	}
+	entries = readZipTestEntries(t, zipBytes.Bytes())
+	if _, ok := entries[scriptZip]; !ok {
+		t.Fatalf("task-internal absolute script missing: %v", entries)
+	}
+
+	// Duplicate basenames are ambiguous unless a full path is supplied.
+	aDir := filepath.Join(root, "i1")
+	bDir := filepath.Join(root, "i2")
+	_ = os.MkdirAll(aDir, 0o755)
+	_ = os.MkdirAll(bDir, 0o755)
+	_ = os.WriteFile(filepath.Join(aDir, "same.py"), []byte("a"), 0o600)
+	_ = os.WriteFile(filepath.Join(bDir, "same.py"), []byte("b"), 0o600)
+	f.Evidence = "same.py"
+	zipBytes.Reset()
+	if err := s.writeFindingPocZip(&zipBytes, f, stage, time.Now(), false, defaultPocExportLimits()); err != nil {
+		t.Fatal(err)
+	}
+	entries = readZipTestEntries(t, zipBytes.Bytes())
+	_ = json.Unmarshal(entries["manifest.json"], &manifest)
+	var ambiguous bool
+	for _, a := range manifest.Artifacts {
+		if a.Reference == "same.py" && a.ReasonCode == "ambiguous_reference" {
+			ambiguous = true
+		}
+	}
+	if !ambiguous {
+		t.Fatalf("ambiguous bare filename not recorded: %+v", manifest.Artifacts)
+	}
+}
+
+func TestFindingPocReferencedScriptRootSymlinkAndRequirementsAfterDuplicate(t *testing.T) {
+	dataDir := t.TempDir()
+	taskRoot := filepath.Join(dataDir, "tasks", "1")
+	if err := os.MkdirAll(taskRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPocArtifactRoots(dataDir, "1"); err != nil {
+		t.Fatalf("normal task root rejected: %v", err)
+	}
+	outside := t.TempDir()
+	link := filepath.Join(dataDir, "tasks", "1-linked")
+	if err := os.Symlink(outside, link); err == nil {
+		if err := checkPocArtifactRoots(dataDir, "1-linked"); err == nil {
+			t.Fatal("symlinked task root accepted")
+		}
+	}
+
+	// Same script hash as an already included artifact must not prevent the
+	// adjacent requirements from being collected.
+	s, recorded, _ := trafficEvidenceServer(t)
+	f, err := s.m.pg.GetFinding(recorded.FindingID)
+	if err != nil || f == nil || f.TaskID == nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(s.m.dir, "tasks", fmt.Sprint(*f.TaskID))
+	dir := filepath.Join(root, "i77")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(dir, "dup.py")
+	if err := os.WriteFile(scriptPath, []byte("same-script-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte("flask\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifactDir := filepath.Join(root, "artifacts")
+	if err := os.MkdirAll(artifactDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	artifactPath := filepath.Join(artifactDir, "dup-registered.py")
+	if err := os.WriteFile(artifactPath, []byte("same-script-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storageRel, err := filepath.Rel(s.m.dir, artifactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertPocArtifact(t, s, *f.TaskID, f.ID, "dup.py", filepath.ToSlash(storageRel), "script")
+	f.Evidence = "i77/dup.py"
+	var out bytes.Buffer
+	if err := s.writeFindingPocZip(&out, f, t.TempDir(), time.Now(), false, defaultPocExportLimits()); err != nil {
+		t.Fatal(err)
+	}
+	entries := readZipTestEntries(t, out.Bytes())
+	if got := string(entries["scripts/i77/requirements.txt"]); got != "flask\n" {
+		t.Fatalf("requirements after duplicate missing: %q", got)
+	}
+	var manifest findingPocManifest
+	if err := json.Unmarshal(entries["manifest.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var duplicate bool
+	for _, a := range manifest.Artifacts {
+		if a.Reference == "i77/dup.py" && a.ReasonCode == "duplicate_content" {
+			duplicate = true
+		}
+	}
+	if !duplicate {
+		t.Fatalf("duplicate reference not recorded: %+v", manifest.Artifacts)
+	}
+}
+
 func TestFindingPocZipAuthAndReadOnlyAPIKey(t *testing.T) {
 	s, f, _ := trafficEvidenceServer(t)
 	path := fmt.Sprintf("/api/exploration/findings/export?format=poc-zip&scope=selected&ids=%d", f.FindingID)

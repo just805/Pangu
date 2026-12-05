@@ -33,6 +33,7 @@ const artifactGuidance = `
 - **数据集必须落盘（v0.4.41）**：确认未授权数据接口后，【全量原始响应】保存到本意图工作目录（curl -o dataset.json；>20MB 就分页/分时间窗拉成多个文件，或 gzip 压缩），并 save_evidence 登记为 kind=data——note 里写清记录数、字段清单、时间覆盖。之前只截几条样本、全量不落盘的做法已废弃："数据拿到最多"指的就是这些数据集文件。报告里用 ![数据集](artifact:<id>) 引用。
 - 数据文件在页面「证据附件 → 数据」分类下可【在线阅读】（JSON/CSV 自动转表格），不再只能下载。
 - 日志/HTML/JSON：命令输出、接口原始响应、页面源码，存成 .txt/.json/.html 再登记。
+- **利用脚本与依赖**：你编写或下载的 Python/Shell 利用脚本（如 exploit.py、poc.py、verify.py）完成并验证后，必须用 save_evidence 登记，kind=other，note 写清用途、运行前置条件和对应漏洞，并传 finding_id；同目录的 requirements.txt / pyproject.toml 及必要配置也一并登记。不要只把脚本留在 i<intentID> 工作目录或只在 evidence 里写文件名——未显式登记时，漏洞导出只能补收 evidence/report 明确引用的任务内脚本，无法保证收集完整。登记不等于执行，不要运行来源不明的脚本。
 - 每个漏洞至少登记 1 张关键截图（能截到的话）；截不到（无浏览器/非 HTTP）就跳过并在证据里说明原因，不要伪造。
 - 登记时传 finding_id（report_finding 返回的独立漏洞 ID）：该漏洞的详情页与单漏洞报告才会展示这张图；任务级材料（目标首页等）不传。
 
@@ -61,7 +62,7 @@ magick wm_a.jpg wm_b.jpg +append montage.png
 // saveEvidence 把工作目录里的文件登记为任务附件。
 func (t *ToolSet) saveEvidence() actool.CoreTool {
 	return writeTool("save_evidence",
-		"把工作目录里的证据文件登记为任务附件（截图 / 数据样本 / 日志 / HTML / JSON），随报告导出成证据包。证据原样保真、明文保留（不打码/不脱敏，第一方递交官方核验）；大数据集可整份登记（附件上限 300 件/500MB）。同一文件重复登记会去重。",
+		"把工作目录里的证据文件登记为任务附件（截图 / 数据样本 / 日志 / HTML / JSON / Python 等利用脚本与依赖），随报告和 PoC 包导出。证据原样保真、明文保留（不打码/不脱敏，第一方递交官方核验）；利用脚本应传 finding_id 并在 note 写清用途和运行前置条件；大数据集可整份登记（附件上限 300 件/500MB）。同一文件重复登记会去重。",
 		obj(map[string]any{
 			"path":       str("工作目录内的相对路径（如 shots/login-userlist.png）"),
 			"name":       str("可选：展示名（含扩展名）；省略用文件名"),

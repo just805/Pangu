@@ -69,6 +69,8 @@ type findingPocArtifactManifest struct {
 	Note              string `json:"note,omitempty"`
 	SourceURL         string `json:"source_url,omitempty"`
 	SourceURLRedacted bool   `json:"source_url_redacted,omitempty"`
+	SourceKind        string `json:"source_kind,omitempty"` // task_artifact | referenced_python | referenced_requirements
+	Reference         string `json:"reference,omitempty"`
 	Status            string `json:"status"` // included | skipped
 	Path              string `json:"path,omitempty"`
 	ActualBytes       int64  `json:"actual_size_bytes,omitempty"`
@@ -130,6 +132,17 @@ func (s *Server) writeFindingPocZip(out io.Writer, f *db.DBFinding, stage string
 		_ = zw.Close()
 		return err
 	}
+	var totalArtifactBytes int64
+	for _, a := range artifacts {
+		if a.Status == "included" {
+			totalArtifactBytes += a.ActualBytes
+		}
+	}
+	artifacts, _, err = s.collectReferencedPythonScripts(f, stage, zw, artifacts, totalArtifactBytes, limits)
+	if err != nil {
+		_ = zw.Close()
+		return err
+	}
 	manifest.Artifacts = artifacts
 	if len(f.TrafficBindings) == 0 {
 		manifest.Notes = append(manifest.Notes, "该 finding 没有已绑定的 HTTP 流量证据。")
@@ -175,7 +188,7 @@ func (s *Server) collectFindingPocArtifacts(f *db.DBFinding, stage string, zw *z
 		}
 		eligibleIndex++
 		entry := findingPocArtifactManifest{
-			ID: a.ID, Name: a.Name, Kind: a.Kind, MIME: a.Mime,
+			ID: a.ID, Name: a.Name, Kind: a.Kind, MIME: a.Mime, SourceKind: "task_artifact",
 			StoredSize: a.SizeBytes, SHA256: a.SHA256, Note: a.Note,
 			SourceURL: sanitizePocSourceURL(a.SourceURL, redact), SourceURLRedacted: redact, Status: "skipped",
 		}
@@ -302,11 +315,10 @@ func safePocArtifactSource(dataDir, taskID, storage string) (string, error) {
 	// Never resolve the root itself: if tasks/<id>/artifacts is a link to
 	// another task or outside the data directory, using its resolved form as
 	// the comparison base would authenticate the drift as the expected root.
-	dirChain := []string{
-		filepath.Join(dataAbs, "tasks"),
-		filepath.Join(dataAbs, "tasks", taskID),
-		artifactRoot,
+	if err := checkPocArtifactRoots(dataAbs, taskID); err != nil {
+		return "", err
 	}
+	dirChain := []string{artifactRoot}
 	if relDir, relErr := filepath.Rel(artifactRoot, filepath.Dir(candidate)); relErr == nil && relDir != "." {
 		current := artifactRoot
 		for _, part := range strings.Split(filepath.ToSlash(relDir), "/") {
@@ -377,6 +389,22 @@ func redactPocURLValues(u *url.URL) {
 		}
 	}
 	u.RawQuery = query.Encode()
+}
+
+func checkPocArtifactRoots(dataDir, taskID string) error {
+	for _, dir := range []string{filepath.Join(dataDir, "tasks"), filepath.Join(dataDir, "tasks", taskID)} {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("%w: 当前任务目录不可读", errPocArtifactMissing)
+			}
+			return errors.New("当前任务目录不可读")
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return errors.New("任务根目录是链接或非目录，已拒绝导出")
+		}
+	}
+	return nil
 }
 
 func sanitizePocSourceURL(raw string, redact bool) string {
