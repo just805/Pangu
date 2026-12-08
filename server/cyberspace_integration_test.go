@@ -445,8 +445,11 @@ func TestCyberspaceBootstrapRecoveryForRunningTaskWithoutGoals(t *testing.T) {
 	if _, err := m.pg.Exec(`UPDATE tasks SET status='running' WHERE id=$1`, taskID); err != nil {
 		t.Fatal(err)
 	}
+	// status 归属 lifecycleMu（reconcileConcurrency 会在后台经 lifecycleSnapshot 读取）。
+	created.lifecycleMu.Lock()
 	created.Status = "running"
 	created.BootstrapDecomposeDone = false
+	created.lifecycleMu.Unlock()
 	s.restoreCyberspaceBootstrap(created)
 	if !created.BootstrapDecomposeDone {
 		t.Fatal("bootstrap recovery must synchronously persist initial goal and marker")
