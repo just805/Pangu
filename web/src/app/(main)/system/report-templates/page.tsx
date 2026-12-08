@@ -38,8 +38,10 @@ import type { ReportTemplate, ReportTemplateInput } from "@/lib/types";
 const SECTION_DEFS: { key: string; label: string; hint: string }[] = [
   { key: "exec_summary", label: "执行摘要", hint: "管理层风险结论（LLM 聚合，可人工修订）" },
   { key: "attack_chain", label: "攻击路径", hint: "finding 血缘投影的「初始访问 → 最终影响」叙事" },
+  { key: "ad_paths", label: "AD 域暴露与权限路径", hint: "BloodHound 事实投影：会话/特权组/关键 ACL 边（有 AD 线索才出章）" },
   { key: "coverage", label: "覆盖与排除", hint: "资产覆盖矩阵 + 已排除方向与控制点" },
   { key: "reverse", label: "客户端/二进制分析", hint: "静态 triage 与秘密扫描结果" },
+  { key: "persistence", label: "保持项清除清单", hint: "临时落地的持久化机制与清除状态（有登记才出章）" },
   { key: "appendices", label: "附录资产清单", hint: "按类型列出的范围资产" },
 ];
 

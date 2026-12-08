@@ -48,7 +48,7 @@ func TestAttackChainMarkdownSection(t *testing.T) {
 		}
 	}
 	// 章节顺延：修复路线图必须是第六章。
-	if !strings.Contains(md, "## 六、修复优先级路线图") {
+	if !strings.Contains(md, "## 七、修复优先级路线图") {
 		t.Fatal("remediation chapter should be renumbered to 六")
 	}
 }

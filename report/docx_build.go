@@ -51,6 +51,9 @@ type TaskDocxInput struct {
 	// AttackChain 攻击路径（C2）：finding 血缘投影的链路叙事。nil = 报告仍保留
 	// 「攻击路径」章并说明未形成链路，避免读者误以为漏章。
 	AttackChain *db.AttackChain
+	// ADPaths AD 域暴露与权限路径（AD 图谱入库 P1）：域内会话/特权组/关键 ACL 边。
+	// nil/空 = 省略该章（没做过 AD 采集的历史任务不受影响）。
+	ADPaths *ADPaths
 	// ReverseSamples 客户端/二进制静态分析样本（P0）；ReverseSecrets 按样本 id
 	// 索引敏感信息候选。nil/空 = 报告仍保留章节并说明未上传样本。
 	ReverseSamples []*db.ReverseSample
@@ -60,6 +63,9 @@ type TaskDocxInput struct {
 	// Compliance 合规基线核查结果（M-09）：按基线分组；nil/空 = 省略该章
 	// （历史任务没做过核查，不该凭空多出一章「全未核查」）。
 	Compliance []ComplianceBaseline
+	// PersistenceItems 保持项清除清单（P0）：临时落地的持久化机制与清除状态。
+	// nil/空 = 省略该章（历史任务不受影响）。
+	PersistenceItems []db.PersistenceItem
 	// CodeScans 静态扫描概要（M-02）：按仓库聚合。nil/空 = 省略该章。
 	// 与「客户端/二进制分析」分开成章——源码与二进制的读者关注点不同。
 	CodeScans []db.CodeScanBrief
@@ -115,7 +121,8 @@ func sevRankKey(f *db.DBFinding) int {
 // BuildTaskDocx 渲染任务总报告:
 // 封面页（居中标题/委托方/密级/日期）→ 目录页（TOC 字段）→ 一、评估概览 →
 // 二、测试范围与方法论 → 三、漏洞明细（按类别折叠分组+着色+复测+流量证据）→
-// 四、修复优先级路线图 → 附录 A 资产清单。
+// 四、攻击路径 → 五、AD 域暴露与权限路径（有 AD 线索才出章）→ 六、客户端/二进制分析 →
+// 七、修复优先级路线图 → 附录 A 资产清单。
 // 同类漏洞×多主机的重复上报在类别层折叠呈现。
 func BuildTaskDocx(in TaskDocxInput) *Docx {
 	d := NewDocx()
@@ -311,10 +318,8 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 
 	// ── 三、漏洞明细:按类别分组折叠(类内按严重度降序),类别按条数降序──
 	d.H1("三、漏洞明细")
-	if unverified := countFindingsUnverified(in.Findings); unverified > 0 {
-		d.P(fmt.Sprintf("本章共 %d 条发现，其中 %d 条为未验证高危（标题带「未验证」标记）："+
-			"这些发现缺少证据文本或流量绑定，结论待复核，修复优先级需人工确认。",
-			len(in.Findings), unverified))
+	if line := findingVerifySummary(in.Findings); line != "" {
+		d.P(line)
 	}
 	groups := groupByClass(in.Findings)
 	for gi, g := range groups {
@@ -324,10 +329,10 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 			// 超链接或报错提示，正式报告观感很差；严重度已在方括号里标明。
 			d.H3(fmt.Sprintf("3.%d.%d [%s] %s", gi+1, fi+1, SeverityCN(f.Severity), findingTitleWithEvidence(f)))
 			d.Meta("漏洞类别", nz(f.VulnClass, "未分类"))
-			// 证据状态：高危缺证据的发现必须与已证实漏洞分开标注，避免「报得多」
-			// 被当成「挖得深」。
-			if FindingUnverified(f) {
-				d.Meta("证据状态", "未验证（缺少证据文本与流量绑定，结论待复核）")
+			// 证据状态：按 proof/verification 流量绑定分级标注，避免「报得多」
+			// 被当成「挖得深」；中低危无机械证据时不标注。
+			if tier := FindingVerifyTier(f); tier != "" {
+				d.Meta("证据状态", FindingVerifyLabel(tier))
 			}
 			// CVSS（M-11）：向量由 Agent 提供、分数由平台计算——报告里给出确定性依据。
 			if f.CVSSScore != nil {
@@ -368,29 +373,43 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 		d.PageBreak()
 	}
 
-	// ── 五、客户端/二进制分析（P0：静态 triage + 秘密扫描）──
+	// ── 五、AD 域暴露与权限路径（AD 图谱入库 P1）：有 AD 线索才出章 ──
+	if chapterEnabled(in.Sections, "ad_paths") && !in.ADPaths.Empty() {
+		d.H1("五、AD 域暴露与权限路径")
+		writeADPathsDocx(d, in.ADPaths)
+		d.PageBreak()
+	}
+
+	// ── 六、客户端/二进制分析（P0：静态 triage + 秘密扫描）──
 	if chapterEnabled(in.Sections, "reverse") {
-		d.H1("五、客户端/二进制分析")
+		d.H1("六、客户端/二进制分析")
 		writeReverseChapterDocx(d, in.ReverseSamples, in.ReverseSecrets)
 		d.PageBreak()
 	}
 
-	// ── 六、修复优先级路线图（A15：立即/计划/择机三档）──
-	d.H1("六、修复优先级路线图")
+	// ── 七、修复优先级路线图（A15：立即/计划/择机三档）──
+	d.H1("七、修复优先级路线图")
 	writeRemediationRoadmap(d, in.Findings)
 
-	// ── 七、合规基线核查（M-09 收尾）：有核查结果才出章，历史任务不受影响 ──
+	// ── 八、合规基线核查（M-09 收尾）：有核查结果才出章，历史任务不受影响 ──
 	if chapterEnabled(in.Sections, "compliance") && len(in.Compliance) > 0 {
 		d.PageBreak()
-		d.H1("七、合规基线核查")
+		d.H1("八、合规基线核查")
 		writeComplianceDocx(d, in.Compliance)
 	}
 
-	// ── 八、静态扫描线索（M-02）：只有登记并扫描过源码的任务才出章 ──
+	// ── 九、静态扫描线索（M-02）：只有登记并扫描过源码的任务才出章 ──
 	if chapterEnabled(in.Sections, "code_scan") && len(in.CodeScans) > 0 {
 		d.PageBreak()
-		d.H1("八、静态扫描线索")
+		d.H1("九、静态扫描线索")
 		writeCodeScanDocx(d, in.CodeScans)
+	}
+
+	// ── 十、保持项清除清单（P0）：只在有登记时出章，无数据不出章 ──
+	if chapterEnabled(in.Sections, "persistence") && len(in.PersistenceItems) > 0 {
+		d.PageBreak()
+		d.H1("十、保持项清除清单")
+		writePersistenceDocx(d, in.PersistenceItems)
 	}
 
 	// ── 附录 A：资产清单（A16）──
@@ -803,6 +822,10 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 	d.PageBreak()
 
 	d.P(fmt.Sprintf("漏洞类别:%s · 严重度:%s · 状态:%s", nz(f.VulnClass, "未分类"), SeverityCN(f.Severity), statusCN(f.Status)))
+	// 证据状态：与总报告同源分级——单漏洞交付件同样不能把「待复核」当「已证实」。
+	if tier := FindingVerifyTier(f); tier != "" {
+		d.P("证据状态:" + FindingVerifyLabel(tier))
+	}
 	if len(f.AssetIDs) > 0 {
 		d.P(fmt.Sprintf("影响资产:%s", assetNames(f.AssetIDs, in.AssetNameMap)))
 	}

@@ -50,7 +50,7 @@ func TestComplianceChapterRender(t *testing.T) {
 		}},
 	}
 	doc := complianceDocText(t, in)
-	for _, frag := range []string{"七、合规基线核查", "CIS Web 服务器基线", "安全响应头", "目录列表", "Cookie 安全属性", "不符合", "未核查"} {
+	for _, frag := range []string{"八、合规基线核查", "CIS Web 服务器基线", "安全响应头", "目录列表", "Cookie 安全属性", "不符合", "未核查"} {
 		if !strings.Contains(doc, frag) {
 			t.Errorf("document.xml 缺少 %q", frag)
 		}
@@ -82,7 +82,7 @@ func TestTaskMarkdownComplianceParity(t *testing.T) {
 		}},
 	}
 	md := TaskMarkdown(in)
-	for _, frag := range []string{"七、合规基线核查", "等保 2.0 二级", "登录失败处理", "| 不符合 |", "不适用"} {
+	for _, frag := range []string{"八、合规基线核查", "等保 2.0 二级", "登录失败处理", "| 不符合 |", "不适用"} {
 		if !strings.Contains(md, frag) {
 			t.Errorf("Markdown 缺少 %q", frag)
 		}

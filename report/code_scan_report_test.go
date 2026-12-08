@@ -57,7 +57,7 @@ func TestCodeScanChapterRender(t *testing.T) {
 		CodeScans: sampleCodeScans(),
 	})
 	for _, frag := range []string{
-		"八、静态扫描线索", "order-service", "共 5 条线索",
+		"九、静态扫描线索", "order-service", "共 5 条线索",
 		"semgrep 4", "high 2", "internal/dao/order.go:42", "线索不是结论",
 	} {
 		if !strings.Contains(doc, frag) {
@@ -78,12 +78,12 @@ func TestCodeScanChapterOmittedWithoutData(t *testing.T) {
 func TestTaskMarkdownCodeScanParity(t *testing.T) {
 	in := TaskDocxInput{Title: "T", GeneratedAt: time.Now(), CodeScans: sampleCodeScans()}
 	md := TaskMarkdown(in)
-	for _, frag := range []string{"八、静态扫描线索", "order-service", "共 5 条线索", "go.lang.security.sqli"} {
+	for _, frag := range []string{"九、静态扫描线索", "order-service", "共 5 条线索", "go.lang.security.sqli"} {
 		if !strings.Contains(md, frag) {
 			t.Errorf("Markdown 缺少 %q", frag)
 		}
 	}
-	if strings.Contains(TaskMarkdown(TaskDocxInput{Title: "T", GeneratedAt: time.Now()}), "八、静态扫描线索") {
+	if strings.Contains(TaskMarkdown(TaskDocxInput{Title: "T", GeneratedAt: time.Now()}), "九、静态扫描线索") {
 		t.Error("无数据时 Markdown 不应渲染该章")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,6 +113,11 @@ func (s *Server) assembleTaskReport(ctx context.Context, t *Task) (report.TaskDo
 	if err != nil {
 		return report.TaskDocxInput{}, err
 	}
+	// C5 证据分级：报告按 proof/verification 绑定标注「已证实/待复核」，而列表查询
+	// 不联查绑定，这里补齐。失败只影响分级标注，不阻断报告导出。
+	if err := s.m.pg.PopulateTrafficBindings(ctx, findings); err != nil {
+		log.Printf("[report] populate traffic bindings: task=%s err=%v", t.ID, err)
+	}
 	counts := map[string]int{}
 	appendix := map[string][]string{}
 	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
@@ -132,6 +138,9 @@ func (s *Server) assembleTaskReport(ctx context.Context, t *Task) (report.TaskDo
 	execSummary, _, _ := s.m.pg.GetSetting(execSummaryKey(t.ID))
 	// 攻击路径（C2/C3）：与任务详情「攻击链」页同源；失败时留空，报告仍保留章节。
 	chain, _ := t.Store.AttackChain()
+	// AD 域暴露与权限路径（AD 图谱入库 P1）：把 kind=ad 的探索事实投影成报告章；
+	// 没有 AD 线索（历史任务）时 BuildADPaths 返回 nil，报告省略该章。
+	adFacts, _ := t.Store.ListByKind(db.KindFact, 2000)
 	// 客户端/二进制分析（P0）：样本与秘密候选，静态读取，不执行样本。
 	reverseSamples, _ := s.m.pg.ListReverseSamples(reverseTaskID(t))
 	reverseSecrets := map[int64][]db.ReverseSecret{}
@@ -143,27 +152,29 @@ func (s *Server) assembleTaskReport(ctx context.Context, t *Task) (report.TaskDo
 	covTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	cov, _ := s.m.Assets().TaskCoverage(covTaskID, t.Store.ID())
 	in := report.TaskDocxInput{
-		Compliance:     s.reportCompliance(ctx, covTaskID),
-		CodeScans:      s.reportCodeScans(ctx, covTaskID),
-		Title:          fmt.Sprintf("渗透测试报告 — %s", t.Description),
-		Goal:           t.Goal,
-		GeneratedAt:    time.Now(),
-		AssetCounts:    counts,
-		Findings:       findings,
-		Goals:          report.GoalLines(goals),
-		AssetNames:     s.reportAssetNames(findings),
-		Retests:        s.reportRetests(findings),
-		Customer:       s.taskCustomerNames(t),
-		TestWindow:     taskTestWindow(t),
-		AppendixAssets: appendix,
-		PageHeader:     fmt.Sprintf("渗透测试报告 — %s", t.Description),
-		ArtifactImage:  s.artifactImageResolver(t.ID, 0),
-		ExecSummary:    execSummary,
-		CVEInfo:        s.cveIntelFor(ctx, findings),
-		AttackChain:    chain,
-		ReverseSamples: reverseSamples,
-		ReverseSecrets: reverseSecrets,
-		Coverage:       cov,
+		Compliance:       s.reportCompliance(ctx, covTaskID),
+		CodeScans:        s.reportCodeScans(ctx, covTaskID),
+		Title:            fmt.Sprintf("渗透测试报告 — %s", t.Description),
+		Goal:             t.Goal,
+		GeneratedAt:      time.Now(),
+		AssetCounts:      counts,
+		Findings:         findings,
+		Goals:            report.GoalLines(goals),
+		AssetNames:       s.reportAssetNames(findings),
+		Retests:          s.reportRetests(findings),
+		Customer:         s.taskCustomerNames(t),
+		TestWindow:       taskTestWindow(t),
+		AppendixAssets:   appendix,
+		PageHeader:       fmt.Sprintf("渗透测试报告 — %s", t.Description),
+		ArtifactImage:    s.artifactImageResolver(t.ID, 0),
+		ExecSummary:      execSummary,
+		CVEInfo:          s.cveIntelFor(ctx, findings),
+		AttackChain:      chain,
+		ADPaths:          report.BuildADPaths(adFacts),
+		ReverseSamples:   reverseSamples,
+		ReverseSecrets:   reverseSecrets,
+		Coverage:         cov,
+		PersistenceItems: s.reportPersistence(ctx, covTaskID),
 	}
 	// 报告模板（M-10）：没有配置默认模板时行为完全不变（沿用上面的内置取值）。
 	if tpl, tplErr := s.m.pg.ReportTemplates().Default(ctx); tplErr == nil && tpl != nil {
@@ -179,6 +190,18 @@ func (s *Server) assembleTaskReport(ctx context.Context, t *Task) (report.TaskDo
 		in.Sections = tpl.Sections
 	}
 	return in, nil
+}
+
+// reportPersistence 读取任务的保持项清除清单（P0）；失败时返回 nil，报告省略该章。
+func (s *Server) reportPersistence(ctx context.Context, taskID int64) []db.PersistenceItem {
+	if s.m.pg == nil || taskID <= 0 {
+		return nil
+	}
+	items, err := s.m.pg.Persistence().List(ctx, taskID, "")
+	if err != nil {
+		return nil
+	}
+	return items
 }
 
 // complianceLabel 是基线名 → 报告里的人类可读名。未知基线直接回退原名，

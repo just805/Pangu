@@ -60,7 +60,7 @@ func TestReverseChapterMarkdown(t *testing.T) {
 		ReverseSamples: samples, ReverseSecrets: secrets,
 	})
 	for _, want := range []string{
-		"## 五、客户端/二进制分析",
+		"## 六、客户端/二进制分析",
 		"client.exe",
 		"Windows PE",
 		".NET/CLR",
@@ -70,7 +70,7 @@ func TestReverseChapterMarkdown(t *testing.T) {
 		"https://api.example.com/v1",
 		"**反编译**：ilspy · 已完成",
 		"反编译",
-		"## 六、修复优先级路线图",
+		"## 七、修复优先级路线图",
 	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown missing %q\n%s", want, md)
@@ -80,7 +80,7 @@ func TestReverseChapterMarkdown(t *testing.T) {
 
 func TestReverseChapterEmpty(t *testing.T) {
 	md := TaskMarkdown(TaskDocxInput{Title: "t", GeneratedAt: time.Now()})
-	if !strings.Contains(md, "## 五、客户端/二进制分析") || !strings.Contains(md, "未上传客户端/二进制样本") {
+	if !strings.Contains(md, "## 六、客户端/二进制分析") || !strings.Contains(md, "未上传客户端/二进制样本") {
 		t.Fatalf("empty reverse chapter missing explanation:\n%s", md)
 	}
 }

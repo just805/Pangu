@@ -53,8 +53,27 @@ func TestTaskMarkdownIncludesExecSummaryAndEnrichment(t *testing.T) {
 	if !strings.Contains(md, "admin/admin 登录成功") || !strings.Contains(md, "弱口令登录后台") {
 		t.Fatalf("漏洞明细缺失: %s", head(md))
 	}
-	if !strings.Contains(md, "六、修复优先级路线图") || !strings.Contains(md, "立即整改") {
+	if !strings.Contains(md, "七、修复优先级路线图") || !strings.Contains(md, "立即整改") {
 		t.Fatalf("路线图缺失: %s", head(md))
+	}
+}
+
+// 复测记录与 Word 的 writeRetestDocx 同源：最新结论 + 历史次数都要出现在页面报告里。
+func TestTaskMarkdownIncludesRetestRecord(t *testing.T) {
+	in := testInput()
+	in.Retests = map[int64][]*db.FindingRetest{
+		2: {
+			{Verdict: "reproduced", Summary: "同一 PoC 仍可触发", CreatedAt: time.Unix(1763400000, 0).UTC()},
+			{Verdict: "inconclusive", Summary: "对照环境不稳定", CreatedAt: time.Unix(1763300000, 0).UTC()},
+		},
+	}
+	md := TaskMarkdown(in)
+	if !strings.Contains(md, "**复测记录**") || !strings.Contains(md, "最近复测**：已复现") ||
+		!strings.Contains(md, "同一 PoC 仍可触发") || !strings.Contains(md, "历史复测共 2 次") {
+		t.Fatalf("复测记录缺失: %s", head(md))
+	}
+	if strings.Count(md, "**复测记录**") != 1 {
+		t.Fatalf("复测记录应只出现在有记录的 finding 下: %s", head(md))
 	}
 }
 

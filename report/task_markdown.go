@@ -16,6 +16,25 @@ import (
 	"github.com/just805/pangu/db"
 )
 
+// writeRetestMarkdown 复测记录（与 Word 的 writeRetestDocx 同源）：最新结论在前，
+// 历史条数附注。页面报告此前完全没有复测信息，Word 有——这里补齐同源。
+func writeRetestMarkdown(b *strings.Builder, rs []*db.FindingRetest) {
+	if len(rs) == 0 {
+		return
+	}
+	latest := rs[0]
+	b.WriteString("**复测记录**\n\n")
+	line := fmt.Sprintf("- **最近复测**：%s · %s", retestVerdictCN(latest.Verdict), FormatTimeUTC(latest.CreatedAt))
+	if s := strings.TrimSpace(latest.Summary); s != "" {
+		line += " · " + s
+	}
+	b.WriteString(line + "\n")
+	if len(rs) > 1 {
+		fmt.Fprintf(b, "- 历史复测共 %d 次（可在平台「发现 → 复测」查看全过程）。\n", len(rs))
+	}
+	b.WriteString("\n")
+}
+
 // TaskMarkdown 渲染任务报告 Markdown（与 BuildTaskDocx 同源同结构）。
 func TaskMarkdown(in TaskDocxInput) string {
 	var b strings.Builder
@@ -146,12 +165,19 @@ func TaskMarkdown(in TaskDocxInput) string {
 
 	// ── 三、漏洞明细 ──
 	b.WriteString("## 三、漏洞明细\n\n")
+	if line := findingVerifySummary(in.Findings); line != "" {
+		fmt.Fprintf(&b, "%s\n\n", line)
+	}
 	groups := groupByClass(in.Findings)
 	for gi, g := range groups {
 		fmt.Fprintf(&b, "### 3.%d %s（共 %d 条）\n\n", gi+1, g.class, len(g.items))
 		for fi, f := range g.items {
-			fmt.Fprintf(&b, "#### 3.%d.%d [%s] %s\n\n", gi+1, fi+1, SeverityCN(f.Severity), findingTitle(f))
+			fmt.Fprintf(&b, "#### 3.%d.%d [%s] %s\n\n", gi+1, fi+1, SeverityCN(f.Severity), findingTitleWithEvidence(f))
 			fmt.Fprintf(&b, "- **漏洞类别**：%s\n", nz(f.VulnClass, "未分类"))
+			// 证据状态：与 Word 同源，按 proof/verification 流量绑定分级标注。
+			if tier := FindingVerifyTier(f); tier != "" {
+				fmt.Fprintf(&b, "- **证据状态**：%s\n", FindingVerifyLabel(tier))
+			}
 			// CVSS（M-11）：与 Word 同源，向量由 Agent 提供、分数由平台计算。
 			if f.CVSSScore != nil {
 				fmt.Fprintf(&b, "- **CVSS**：%.1f  %s\n", *f.CVSSScore, nz(f.CVSSVector, ""))
@@ -174,6 +200,7 @@ func TaskMarkdown(in TaskDocxInput) string {
 				fmt.Fprintf(&b, "**证据 / PoC**\n\n```\n%s\n```\n\n", ev)
 			}
 			b.WriteString(findingTrafficMarkdown(f, false))
+			writeRetestMarkdown(&b, in.Retests[f.ID])
 		}
 	}
 	if len(groups) == 0 {
@@ -183,11 +210,16 @@ func TaskMarkdown(in TaskDocxInput) string {
 	// ── 四、攻击路径（C2：与 Word 同源）──
 	writeAttackChainMarkdown(&b, in.AttackChain, in.AssetNames)
 
-	// ── 五、客户端/二进制分析（P0）──
+	// ── 五、AD 域暴露与权限路径（AD 图谱入库 P1）：与 Word 同源，无 AD 线索不出章 ──
+	if !in.ADPaths.Empty() {
+		writeADPathsMarkdown(&b, in.ADPaths)
+	}
+
+	// ── 六、客户端/二进制分析（P0）──
 	writeReverseChapterMarkdown(&b, in.ReverseSamples, in.ReverseSecrets)
 
-	// ── 六、修复优先级路线图 ──
-	b.WriteString("## 六、修复优先级路线图\n\n")
+	// ── 七、修复优先级路线图 ──
+	b.WriteString("## 七、修复优先级路线图\n\n")
 	tiers := []struct {
 		title  string
 		sevs   []string
@@ -227,9 +259,9 @@ func TaskMarkdown(in TaskDocxInput) string {
 		b.WriteString("\n")
 	}
 
-	// ── 七、合规基线核查（M-09 收尾）：与 Word 章同源，有记录才出章 ──
+	// ── 八、合规基线核查（M-09 收尾）：与 Word 章同源，有记录才出章 ──
 	if len(in.Compliance) > 0 {
-		b.WriteString("## 七、合规基线核查\n\n")
+		b.WriteString("## 八、合规基线核查\n\n")
 		b.WriteString("本章按内置基线逐项列出核查结论。「不符合」项已在漏洞明细中作为发现上报；「未核查」表示本轮未实际检查，不等同于符合。\n\n")
 		for _, g := range in.Compliance {
 			pass, fail, na, unknown := complianceCounts(g.Lines)
@@ -244,9 +276,9 @@ func TaskMarkdown(in TaskDocxInput) string {
 		}
 	}
 
-	// ── 八、静态扫描线索（M-02）：与 Word 章同源，有记录才出章 ──
+	// ── 九、静态扫描线索（M-02）：与 Word 章同源，有记录才出章 ──
 	if len(in.CodeScans) > 0 {
-		b.WriteString("## 八、静态扫描线索\n\n")
+		b.WriteString("## 九、静态扫描线索\n\n")
 		b.WriteString("本章列出授权范围内源码的静态扫描结果，作为「值得优先动态验证的位置」。" +
 			"这些是线索不是结论：未经动态验证的静态命中不计入漏洞统计。\n\n")
 		for _, cs := range in.CodeScans {
@@ -274,6 +306,12 @@ func TaskMarkdown(in TaskDocxInput) string {
 			}
 			b.WriteString("\n")
 		}
+	}
+
+	// ── 十、保持项清除清单（P0）：与 Word 章同源，有登记才出章 ──
+	if len(in.PersistenceItems) > 0 {
+		b.WriteString("## 十、保持项清除清单\n\n")
+		writePersistenceMarkdown(&b, in.PersistenceItems)
 	}
 
 	// ── 附录 A：资产清单 ──

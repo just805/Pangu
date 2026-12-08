@@ -252,7 +252,7 @@ func reverseStatusCN(status string) string {
 }
 
 func writeReverseChapterMarkdown(b *strings.Builder, samples []*db.ReverseSample, secrets map[int64][]db.ReverseSecret) {
-	b.WriteString("## 五、客户端/二进制分析\n\n")
+	b.WriteString("## 六、客户端/二进制分析\n\n")
 	if len(samples) == 0 {
 		b.WriteString("_本次任务未上传客户端/二进制样本。所有分析均为静态读取，平台不执行样本。_\n\n")
 		return
