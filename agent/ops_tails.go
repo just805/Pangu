@@ -93,6 +93,16 @@ const scopeVerifyPlannerGuidance = `
   不如按上面两条先把归属坐实、把范围声明清楚。
 `
 
+// persistenceDisciplineGuidance 是 worker/planner 的「保持项登记与清除」硬尾巴（P0）。
+const persistenceDisciplineGuidance = `
+【保持项登记与清除（硬约束）】
+- 为证明影响而临时建立计划任务/服务/自启/SSH 公钥/WebShell/数据库对象/域 ACL/WMI 订阅等
+  任何持久化后，必须立即 register_persistence 并附创建证据（流量ID/附件ID/sha256/命令输出摘要）。
+- 收尾前必须清除（update_persistence_status=cleaned，附清除证据），再做一次只读复核
+  （=verified，证明该项已不存在）。
+- 平台永不自动删除；清除动作由你用 Bash/http_request 在授权范围内执行，并照常过审批。
+- 存在 pending/cleaned 的保持项时任务不得判完成；确实无法清除时须人工 waived 并写明原因。`
+
 // execFaceWorkerGuidance 是 worker 的「执行面」硬尾巴（v0.7.0 红队批次下放）。
 const execFaceWorkerGuidance = `
 【执行面（原生执行器优先于手写 curl）】

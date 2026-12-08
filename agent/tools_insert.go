@@ -717,6 +717,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		t.insertAssets(), t.listAssets(),
+		// 保持项清除清单（P0）：落地持久化必须登记，收尾前清除并复核。
+		t.registerPersistence(), t.updatePersistenceStatus(), t.listPersistence(),
 		// 跨 work 回看：worker 也可复用其他 work 的观察，避免重复劳动。
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
@@ -736,6 +738,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.searchVulns(), t.getVuln(), t.getPoc(), t.scanWithNuclei(), t.netContext(),
 		// listener_*：回连接收器（红队 C2 前置）——start/stop 走 ask 审批，sessions 只读。
 		t.listenerStart(), t.listenerStop(), t.listenerSessions(),
+		// ingest_bloodhound（AD 图谱入库）：范围判定 fail-closed，只入授权域计算机 + 事实。
+		t.ingestBloodHound(),
 		// http_probe（v0.4.27）：批量探活领域工具——替代逐条手写 curl（任务 5 实测
 		// Bash 占 tool_use 57%、curl 2750 次），一次往返拿整批紧凑摘要。
 		t.httpProbe(),
@@ -816,6 +820,9 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.setConstraints(),
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
+		// 保持项清除清单（P0）：主控可查看/补登/推进清除状态。
+		t.registerPersistence(), t.updatePersistenceStatus(), t.listPersistence(),
+		t.ingestBloodHound(),
 		t.addFinding(), t.recordFact(),
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。

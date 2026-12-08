@@ -1849,6 +1849,34 @@ CREATE TABLE IF NOT EXISTS compliance_results (
 );
 CREATE INDEX IF NOT EXISTS idx_compliance_results_task ON compliance_results(task_id, baseline);
 
+-- ── 保持项清除清单（P0，2026-12-07）────────────────────────────────────
+-- 红队评估中在目标上临时落地的持久化机制（计划任务/服务/自启/SSH key/WebShell/
+-- 数据库对象/域 ACL/WMI 订阅等），必须登记并在收尾前清除、复核。可变状态机，
+-- 因此独立成表而非塞进只追加的探索事实。平台永不自动删除，只记录与门禁。
+CREATE TABLE IF NOT EXISTS persistence_items (
+    id               BIGSERIAL PRIMARY KEY,
+    task_id          BIGINT NOT NULL,
+    exploration_id   BIGINT,
+    intent_id        BIGINT,
+    asset_id         BIGINT,
+    kind             TEXT NOT NULL,
+    name             TEXT NOT NULL DEFAULT '',
+    location         TEXT NOT NULL DEFAULT '',
+    technique        TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'pending', -- pending|cleaned|verified|waived
+    risk             TEXT NOT NULL DEFAULT 'medium',  -- low|medium|high
+    created_evidence TEXT NOT NULL DEFAULT '',
+    cleanup_command  TEXT NOT NULL DEFAULT '',
+    cleanup_evidence TEXT NOT NULL DEFAULT '',
+    verify_evidence  TEXT NOT NULL DEFAULT '',
+    waiver_reason    TEXT NOT NULL DEFAULT '',
+    note             TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_persistence_task  ON persistence_items(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_persistence_asset ON persistence_items(asset_id);
+
 -- ── 回归评测靶场（M-14，2026-11-26)────────────────────────────────────
 -- 评测基线（db/eval.go）只能聚合真实任务；没有标准答案，改了提示词/换了模型
 -- 不知道是变好还是变坏。本表登记「靶场任务的标准答案」，跑完后机器判卷。
@@ -1884,6 +1912,7 @@ CREATE TABLE IF NOT EXISTS code_assets (
     location       TEXT NOT NULL DEFAULT '',    -- git URL 或本地路径
     default_branch TEXT NOT NULL DEFAULT '',
     language       TEXT NOT NULL DEFAULT '',    -- 主语言（登记时填或从扩展名推断）
+    last_scan_commit TEXT NOT NULL DEFAULT '',  -- 最近一次成功扫描的 commit（增量基线）
     file_count     INT NOT NULL DEFAULT 0,
     loc            INT NOT NULL DEFAULT 0,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1895,6 +1924,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_code_assets
     ON code_assets (COALESCE(company_id, 0), name, kind);
 CREATE INDEX IF NOT EXISTS idx_code_assets_company ON code_assets(company_id);
 CREATE INDEX IF NOT EXISTS idx_code_assets_task    ON code_assets(task_id);
+
+-- 扫描基线（P3 增量）：最近一次成功入库扫描对应的 commit；空 = 尚无基线。
+-- ALTER ... IF NOT EXISTS 保证存量实例升级时幂等补列，不改已有数据。
+ALTER TABLE code_assets ADD COLUMN IF NOT EXISTS last_scan_commit TEXT NOT NULL DEFAULT '';
 
 -- 静态扫描结果：SAST（semgrep）/ 密钥（gitleaks）/ 成分（trivy）三种归一。
 CREATE TABLE IF NOT EXISTS code_scan_results (

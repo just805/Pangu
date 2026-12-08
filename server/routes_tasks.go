@@ -37,6 +37,10 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
 	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
 	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
+	// 保持项清除清单（P0）：登记 / 查询 / 状态流转（不执行删除）。
+	mux.HandleFunc("GET /api/tasks/{id}/persistence", s.listPersistence)
+	mux.HandleFunc("POST /api/tasks/{id}/persistence", s.createPersistence)
+	mux.HandleFunc("PATCH /api/tasks/{id}/persistence/{pid}", s.updatePersistence)
 	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
 	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
 	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)

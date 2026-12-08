@@ -357,6 +357,12 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedBuiltinTaskPlaybooksV2(); err != nil {
 		return fmt.Errorf("seed task playbooks v2: %w", err)
 	}
+	if err := d.seedBuiltinReportTemplates(); err != nil {
+		return fmt.Errorf("seed report templates: %w", err)
+	}
+	if err := d.seedBuiltinReportTemplatesV2(); err != nil {
+		return fmt.Errorf("seed report templates v2: %w", err)
+	}
 	if err := d.seedDefaultInterceptRules(); err != nil {
 		return fmt.Errorf("seed intercept rules: %w", err)
 	}
@@ -371,6 +377,9 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
 	if err := d.migrateListenerRuleTimeout(); err != nil {
 		return fmt.Errorf("migrate listener rule timeout: %w", err)
@@ -793,6 +802,37 @@ ON CONFLICT DO NOTHING`,
 			if err := d.SetSetting("intercept_enabled_tools", merged); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// seedDefaultInterceptRulesV6 加入「持久化动作转人工确认」规则（P0 保持项清除清单配套）。
+// 与 v4/v5 同款：batch seed + 按名补种，避免 flag 早退吞掉新规则。规则只匹配
+// tool_input（Bash 命令），无需合并新的 enabled 工具。
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if err := d.seedBuiltinInterceptRulesBatch("v6", "intercept_default_rules_v6_persistence"); err != nil {
+		return err
+	}
+	for _, r := range builtinInterceptRules {
+		if r.seedBatch != "v6" {
+			continue
+		}
+		var exists bool
+		if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM intercept_rules WHERE name=$1)`, r.name).Scan(&exists); err != nil {
+			return fmt.Errorf("probe v6 rule %q: %w", r.name, err)
+		}
+		if exists {
+			continue // 用户编辑过或已插入——不动
+		}
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, true, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT DO NOTHING`,
+			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
+			r.timeoutEnabled, r.timeoutSeconds, r.timeoutAction,
+		); err != nil {
+			return fmt.Errorf("reseed v6 rule %q: %w", r.name, err)
 		}
 	}
 	return nil

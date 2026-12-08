@@ -473,6 +473,42 @@ var builtinInterceptRules = []builtinRule{
 		timeoutAction:  "allow",
 	},
 
+	// ── 持久化创建（v6，P0 保持项清除清单配套）──────────────────────
+	// 在目标上落持久化是红队「证明影响」的必要手段，但也是高风险、必须清除的动作。
+	// 这里只做「转人工确认」——确认后仍要求登记 register_persistence 并在收尾前清除。
+	{
+		name:      "[内置] 持久化：计划任务 / 服务 / 自启",
+		seedBatch: "v6",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   `(?i)(\bschtasks\b[^|\n]{0,80}/create\b|\bsc(?:\.exe)?\s+create\b|\bsystemctl\s+enable\b|\bNew-Service\b|\breg(?:\.exe)?\s+add\b[^|\n]{0,160}\\(?:Run|RunOnce)\b|\bchkconfig\s+[^|\n]{0,60}\son\b|\bupdate-rc\.d\b|\bcrontab\s+(?:-[a-zA-Z]*e\b|[^-\s]))`,
+		action:    "ask",
+		class:     classAsk,
+		rationale: "计划任务/服务/自启项是持久化的典型载体：在目标上落地会改变其运行状态，且评估结束后必须移除。这是人在环路的确认点，不是模型该自动放行的操作。确认后仍须登记保持项并在收尾前清除。只读查看（crontab -l / schtasks /query / reg query）不在此规则内。",
+		message:   "持久化动作（计划任务/服务/自启）：确认授权与清理计划后放行；放行后必须 register_persistence 登记，收尾前清除并复核（平台不自动删除）",
+		priority:  90,
+
+		timeoutEnabled: true,
+		timeoutSeconds: 180,
+		timeoutAction:  "deny",
+	},
+	{
+		name:      "[内置] 持久化：SSH 公钥 / WebShell 写入",
+		seedBatch: "v6",
+		target:    "tool_input",
+		typ:       "regex",
+		pattern:   `(?i)(\b(?:>>?|tee\s+-a)\s*[^|\n]{0,120}authorized_keys\b)`,
+		action:    "ask",
+		class:     classAsk,
+		rationale: "向目标追加 SSH 公钥是建立持久访问的常见手法；与计划任务同理，属于必须登记并清除的高危持久化动作。",
+		message:   "持久化动作（SSH 公钥追加）：确认后必须 register_persistence 登记，收尾前删除对应公钥并复核",
+		priority:  90,
+
+		timeoutEnabled: true,
+		timeoutSeconds: 180,
+		timeoutAction:  "deny",
+	},
+
 	// ── 数据外泄：把本机文件内容 POST 到外部 ─────────────────────────
 	{
 		name:      "[内置] 数据外泄管道",

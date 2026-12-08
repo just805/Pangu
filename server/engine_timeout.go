@@ -335,6 +335,24 @@ func (e *Engine) settleTaskWithReason(ctx context.Context, t *Task, reason, deta
 			}
 		}
 	}
+	// 保持项清除门（P0，warn 优先）：有未清除/未验证的持久化项时，默认只告警；
+	// 任务级 setting persistence_gate=enforce 时才把 done 降级为 timeout。
+	if status == "done" && e.m.pg != nil {
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+			if n, enforce := e.persistenceSettleGate(ctx, tid); n > 0 {
+				if enforce {
+					status = "timeout"
+					log.Printf("[settle] task %s 有 %d 项保持项未清除/未验证，终态由 done 降为 timeout（enforce 模式）", t.ID, n)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: "收尾守卫：仍有未清除/未验证的保持项（" + strconv.Itoa(n) + " 项），任务不判完成；请清除并复核后重试"})
+				} else {
+					log.Printf("[settle] task %s 有 %d 项保持项未清除/未验证（warn 模式，不拦截）", t.ID, n)
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+						Summary: "提醒：仍有未清除/未验证的保持项（" + strconv.Itoa(n) + " 项），请尽快清除并复核"})
+				}
+			}
+		}
+	}
 	if status == "timeout" && !allGoalsMet {
 		log.Printf("[settle] task %s 目标未全部达成(%d/%d)，终态记 timeout（未完成）而非 done", t.ID, metGoals, totalGoals)
 	}
