@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/just805/pangu/db"
+	"github.com/just805/pangu/report"
 	"github.com/just805/pangu/traffic"
 )
 
@@ -51,6 +52,7 @@ type TaskDTO struct {
 	GoalsTotal         int                `json:"goals_total"`
 	GoalsMet           int                `json:"goals_met"`
 	InFlight           int                `json:"in_flight"`                // 运行中 Worker 数（state=running 的意图）
+	PersistencePending int                `json:"persistence_pending"`      // 未清除/未验证的保持项数量（P0）
 	Findings           FindingSeverityDTO `json:"findings"`                 // 该任务已登记的漏洞数（findings 表，按严重度分档）
 	LLMProfileID       *int64             `json:"llm_profile_id,omitempty"` // LLM profile used for this task; nil = default
 	LLMProfileIDs      []int64            `json:"llm_profile_ids"`
@@ -319,11 +321,17 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
-	TrafficCount          int                        `json:"traffic_count"`
-	EvidenceVersion       int64                      `json:"evidence_version"`
-	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
-	ReportStale           bool                       `json:"report_stale"`
-	TrafficBindings       []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
+	TrafficCount          int   `json:"traffic_count"`
+	EvidenceVersion       int64 `json:"evidence_version"`
+	ReportEvidenceVersion int64 `json:"report_evidence_version"`
+	ReportStale           bool  `json:"report_stale"`
+	// EvidenceStatus 证据分级：verified（已证实）/ needs_review（待复核）/
+	// unverified（未验证）；空 = 中低危且无机械证据，不标注。
+	EvidenceStatus string `json:"evidence_status,omitempty"`
+	// RetestVerdict 是最近一次复测结论：reproduced / fixed / inconclusive；
+	// 空 = 尚未复测。
+	RetestVerdict   string                     `json:"retest_verdict,omitempty"`
+	TrafficBindings []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
 
 	ID        string `json:"id"`
 	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -433,11 +441,23 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
+			d.EvidenceStatus = evidenceStatusFromMeta(d.Severity, m)
+			d.RetestVerdict = m.RetestVerdict
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
 		}
 		out = append(out, d)
 	}
 	return out
+}
+
+// evidenceStatusFromMeta 用任务视角的节点数据 + 行级证据标记还原证据分级，
+// 与全局列表/报告的 FindingVerifyTier 同口径（见 report/findings.go）。
+func evidenceStatusFromMeta(severity string, m db.FindingMeta) string {
+	f := &db.DBFinding{Severity: severity, TrafficCount: m.TrafficCount, HasVerifyTraffic: m.HasVerifyTraffic}
+	if m.HasEvidence {
+		f.Evidence = "evidence" // 分级只关心证据文本是否非空
+	}
+	return report.FindingVerifyTier(f)
 }
 
 // findingAssetDTOs maps anchored asset ids to display DTOs, skipping ids whose
@@ -464,14 +484,15 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
-		VulnClass: f.VulnClass,
-		Name:      f.Name,
-		Severity:  f.Severity,
-		Status:    status,
-		Summary:   f.Summary,
-		Evidence:  f.Evidence,
-		Report:    f.Report,
-		TS:        rfc3339(f.CreatedAt),
+		EvidenceStatus: report.FindingVerifyTier(f),
+		VulnClass:      f.VulnClass,
+		Name:           f.Name,
+		Severity:       f.Severity,
+		Status:         status,
+		Summary:        f.Summary,
+		Evidence:       f.Evidence,
+		Report:         f.Report,
+		TS:             rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

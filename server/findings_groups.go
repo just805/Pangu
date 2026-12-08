@@ -28,10 +28,15 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 // findingFilterFromQuery builds the shared findings filter from a request's
 // query string. 列表 / 分组 / 资产树 / 导出走同一份解析,新增筛选项只改这里。
 func findingFilterFromQuery(q url.Values) db.FindingFilter {
+	evidence := normFilter(q.Get("evidence"))
+	if !db.ValidFindingEvidence(evidence) {
+		evidence = "" // 未知取值 = 不筛选，避免前端传错参数时静默返回空列表
+	}
 	return db.FindingFilter{
 		Severity:  normFilter(q.Get("severity")),
 		Status:    normFilter(q.Get("status")),
 		VulnClass: normFilter(q.Get("vulnclass")),
+		Evidence:  evidence,
 		// task_id(独立于会切到「按任务节点」分支的 task 参数):全局表按任务筛选。
 		TaskID:     normFilter(q.Get("task_id")),
 		Query:      q.Get("q"),

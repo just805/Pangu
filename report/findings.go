@@ -55,15 +55,85 @@ func findingTitleWithEvidence(f *db.DBFinding) string {
 	return title
 }
 
-// countFindingsUnverified 统计未验证高危发现条数。
-func countFindingsUnverified(fs []*db.DBFinding) int {
-	n := 0
-	for _, f := range fs {
-		if FindingUnverified(f) {
-			n++
+// 证据分级（C5 只读自检）：只读现有 proof/verification 流量绑定与证据文本，
+// 不重放请求、不新增 findings.status 枚举，仅决定报告里怎么标注。
+const (
+	FindingTierVerified    = "verified"     // 有 proof/verification 级流量绑定
+	FindingTierNeedsReview = "needs_review" // 高危但只有文字/辅助证据
+	FindingTierUnverified  = "unverified"   // 高危且既无证据文本也无流量绑定
+)
+
+// FindingVerifyTier 判定单条发现的证据强度：
+//   - verified：存在 proof/verification 角色的流量绑定，结论有可复现证据支撑；
+//   - unverified：高危且证据文本为空、也没有任何流量绑定（与 FindingUnverified 同口径）；
+//   - needs_review：高危但只有文字或辅助证据（baseline/supporting），缺 proof/verification 绑定；
+//   - ""：中低危且无机械证据，不标注——避免给信息级发现在报告里刷满「待复核」。
+func FindingVerifyTier(f *db.DBFinding) string {
+	if f == nil {
+		return ""
+	}
+	// 列表查询用 EXISTS 带出的快速标记；导出场景则直接看绑定明细。
+	if f.HasVerifyTraffic {
+		return FindingTierVerified
+	}
+	for _, b := range f.TrafficBindings {
+		switch strings.ToLower(strings.TrimSpace(b.Role)) {
+		case "proof", "verification":
+			return FindingTierVerified
 		}
 	}
-	return n
+	if FindingUnverified(f) {
+		return FindingTierUnverified
+	}
+	sev := strings.ToLower(strings.TrimSpace(f.Severity))
+	if sev == "critical" || sev == "high" {
+		return FindingTierNeedsReview
+	}
+	return ""
+}
+
+// FindingVerifyLabel 把分级翻成报告可直接展示的中文说明（Word 与 Markdown 共用）。
+func FindingVerifyLabel(tier string) string {
+	switch tier {
+	case FindingTierVerified:
+		return "已证实（有 proof/verification 级流量证据）"
+	case FindingTierNeedsReview:
+		return "待复核（仅有文字或辅助证据，缺 proof/verification 级流量绑定）"
+	case FindingTierUnverified:
+		return "未验证（缺少证据文本与流量绑定，结论待复核）"
+	}
+	return ""
+}
+
+// findingVerifySummary 生成漏洞明细章首的证据分级统计句。
+// 全为中低危且无机械证据时返回空串（此时不打扰读者）。
+func findingVerifySummary(fs []*db.DBFinding) string {
+	var verified, needsReview, unverified int
+	for _, f := range fs {
+		switch FindingVerifyTier(f) {
+		case FindingTierVerified:
+			verified++
+		case FindingTierNeedsReview:
+			needsReview++
+		case FindingTierUnverified:
+			unverified++
+		}
+	}
+	if verified+needsReview+unverified == 0 {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if verified > 0 {
+		parts = append(parts, fmt.Sprintf("已证实 %d 条", verified))
+	}
+	if needsReview > 0 {
+		parts = append(parts, fmt.Sprintf("待复核 %d 条", needsReview))
+	}
+	if unverified > 0 {
+		parts = append(parts, fmt.Sprintf("未验证 %d 条", unverified))
+	}
+	return fmt.Sprintf("本章共 %d 条发现：%s。已证实=有 proof/verification 级流量证据；"+
+		"待复核/未验证不等于无风险，修复优先级需人工确认。", len(fs), strings.Join(parts, "、"))
 }
 
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
@@ -77,12 +147,17 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	fmt.Fprintf(&b, "- **生成时间**：%s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "- **发现总数**：%d 个\n\n", len(items))
 
-	// 摘要:各严重等级计数。
+	// 摘要:各严重等级计数 + 证据分级（C5 只读自检，与任务报告同口径）。
 	counts := map[string]int{}
-	unverified := 0
+	var verified, needsReview, unverified int
 	for _, f := range items {
 		counts[f.Severity]++
-		if FindingUnverified(f) {
+		switch FindingVerifyTier(f) {
+		case FindingTierVerified:
+			verified++
+		case FindingTierNeedsReview:
+			needsReview++
+		case FindingTierUnverified:
 			unverified++
 		}
 	}
@@ -93,9 +168,19 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	} {
 		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[s.key])
 	}
-	if unverified > 0 {
-		fmt.Fprintf(&b, "\n> 已证实 %d 条 / 未验证 %d 条（未验证=高危且缺少证据文本与流量绑定，结论待复核）。\n",
-			len(items)-unverified, unverified)
+	if verified+needsReview+unverified > 0 {
+		parts := make([]string, 0, 3)
+		if verified > 0 {
+			parts = append(parts, fmt.Sprintf("已证实 %d 条", verified))
+		}
+		if needsReview > 0 {
+			parts = append(parts, fmt.Sprintf("待复核 %d 条", needsReview))
+		}
+		if unverified > 0 {
+			parts = append(parts, fmt.Sprintf("未验证 %d 条", unverified))
+		}
+		fmt.Fprintf(&b, "\n> 证据分级：%s（已证实=有 proof/verification 级流量证据；"+
+			"待复核/未验证不等于无风险）。\n", strings.Join(parts, "、"))
 	}
 	b.WriteString("\n")
 
@@ -111,8 +196,8 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 		}
 		fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
-		if FindingUnverified(f) {
-			b.WriteString("- **证据状态**：未验证（缺少证据文本与流量绑定，结论待复核）\n")
+		if tier := FindingVerifyTier(f); tier != "" {
+			fmt.Fprintf(&b, "- **证据状态**：%s\n", FindingVerifyLabel(tier))
 		}
 		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 			fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
@@ -139,7 +224,8 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 }
 
 // SingleFindingMarkdown 渲染单条漏洞为一份独立 Markdown(用于「一漏洞一文件」打包)。
-func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
+// retests 可选：传入时渲染与总报告同源的「复测记录」小节。
+func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, retests ...*db.FindingRetest) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitleWithEvidence(f))
 	if f.VulnClass != "" {
@@ -147,8 +233,8 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	}
 	fmt.Fprintf(&b, "- **严重等级**：%s\n", nz(f.Severity, "info"))
 	fmt.Fprintf(&b, "- **状态**：%s\n", nz(f.Status, "pending"))
-	if FindingUnverified(f) {
-		b.WriteString("- **证据状态**：未验证（缺少证据文本与流量绑定，结论待复核）\n")
+	if tier := FindingVerifyTier(f); tier != "" {
+		fmt.Fprintf(&b, "- **证据状态**：%s\n", FindingVerifyLabel(tier))
 	}
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(&b, "- **所属任务**：%s\n", desc)
@@ -167,6 +253,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		b.WriteString("\n")
 	}
 	b.WriteString(findingTrafficMarkdown(f, true))
+	writeRetestMarkdown(&b, retests)
 	return cleanText(b.String())
 }
 
@@ -200,7 +287,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID"})
+	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID", "证据状态"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
@@ -212,6 +299,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			f.CreatedAt.Format("2006-01-02 15:04:05"),
 			strings.TrimSpace(f.Summary),
 			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f),
+			FindingVerifyLabel(FindingVerifyTier(f)),
 		})
 	}
 	w.Flush()

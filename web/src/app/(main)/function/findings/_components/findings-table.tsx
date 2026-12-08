@@ -57,6 +57,13 @@ export const FINDING_STATUSES: FindingStatus[] = [
 
 export const UNASSIGNED_TASK = "__unassigned__";
 
+// 证据分级的悬停说明：解释「为什么是这个徽标」，避免把待复核当成已证实。
+const EVIDENCE_HINTS: Record<string, string> = {
+  verified: "已绑定 proof/verification 级流量证据，结论可复现",
+  needs_review: "仅有文字或辅助证据，缺 proof/verification 级流量绑定，建议复核",
+  unverified: "缺少证据文本与流量绑定，结论待复核",
+};
+
 // 行内编辑缓冲:当前展开行的名称/类别/严重等级。
 export interface FindingEdit {
   name: string;
@@ -216,7 +223,25 @@ export function FindingsTable({
                       </span>
                     )}
                     <span className="truncate text-muted-foreground text-xs">{evidenceOneLine(f.summary)}</span>
-                    <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {f.evidence_status && (
+                        <StatusBadge
+                          domain="evidence"
+                          value={f.evidence_status}
+                          dot
+                          title={EVIDENCE_HINTS[f.evidence_status]}
+                        />
+                      )}
+                      {f.retest_verdict && (
+                        <StatusBadge
+                          domain="retest"
+                          value={f.retest_verdict}
+                          dot
+                          title="最近一次复测的结论"
+                        />
+                      )}
+                      <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
+                    </div>
                   </div>
                 </TableCell>
                 <TableCell className="hidden md:table-cell">

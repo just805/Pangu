@@ -75,6 +75,8 @@ export default function SystemSettingsPage() {
   const [injectWorker, setInjectWorker] = React.useState(true);
   // 实验功能:noa 上下文压缩(默认关)。
   const [noaCompaction, setNoaCompaction] = React.useState(false);
+  // 证据复核（C5）：手动重放已绑定流量比对目标现状（默认关）。
+  const [evidenceReplay, setEvidenceReplay] = React.useState(false);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
 
@@ -104,6 +106,7 @@ export default function SystemSettingsPage() {
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setEvidenceReplay(!!s.evidence_replay_enabled);
     setAutoFinishEnabled(s.auto_finish_enabled !== false);
     setAutoFinishIdle(String(s.auto_finish_idle_rounds ?? 3));
     setAutoFinishMin(String(s.auto_finish_min_rounds ?? 5));
@@ -346,6 +349,21 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => {
         setNoaCompaction(!v); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      });
+  };
+
+  // 证据复核（C5）：默认关；开启后任务发现页才允许手动重放已绑定流量。
+  const toggleEvidenceReplay = (v: boolean) => {
+    setEvidenceReplay(v); // optimistic
+    api
+      .setSettings({ evidence_replay_enabled: v })
+      .then((s) => {
+        apply(s);
+        toast.success(v ? "已开启证据复核（手动触发，不会自动发请求）" : "已关闭证据复核");
+      })
+      .catch((e) => {
+        setEvidenceReplay(!v); // revert on failure
         toast.error(`保存失败：${(e as Error).message}`);
       });
   };
@@ -609,6 +627,34 @@ export default function SystemSettingsPage() {
               checked={agentTrafficBinding}
               disabled={!loaded || saving}
               onCheckedChange={toggleAgentTrafficBinding}
+            />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RadioTowerIcon className="size-4" />
+              证据复核
+            </CardTitle>
+            <CardDescription id="evidence-replay-description">
+              默认关闭。开启后，任务「发现」页可手动触发一次复核：对缺少 proof / verification
+              级证据的 critical / high 漏洞，重放其已绑定的流量，比对状态码与响应特征，结论写入复测记录。
+              <br />
+              <b>只会在手动点击时执行，不会自动向目标发请求</b>；重放前仍受任务授权范围校验，范围外目标一律跳过。
+              复核结论不会修改漏洞状态，仅供人工判断「是否仍可复现 / 疑似已修复」。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center justify-between gap-4">
+            <Label htmlFor="evidence-replay" className="font-normal text-muted-foreground text-sm">
+              {evidenceReplay ? "已开启 · 手动触发重放" : "已关闭 · 不发起任何重放"}
+            </Label>
+            <Switch
+              id="evidence-replay"
+              aria-describedby="evidence-replay-description"
+              checked={evidenceReplay}
+              disabled={!loaded}
+              onCheckedChange={toggleEvidenceReplay}
             />
           </CardContent>
         </Card>

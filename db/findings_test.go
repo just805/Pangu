@@ -517,3 +517,76 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 		t.Fatalf("missing source node: want ErrFindingOriginUnavailable, got %v", err)
 	}
 }
+
+// 证据分级筛选（C5）：三类互斥且与报告口径一致；中低危无机械证据不落入任何一级。
+func TestFindingEvidenceTierFilter(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+
+	const vc = "__test_vc_evidence_tier__"
+	const snapID = "__test_evidence_tier_snap__"
+	cleanup := func() {
+		_, _ = d.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id IN (SELECT id FROM findings WHERE vulnclass=$1)`, vc)
+		_, _ = d.Exec(`DELETE FROM traffic_evidence_snapshots WHERE id=$1`, snapID)
+		_, _ = d.Exec(`DELETE FROM findings WHERE vulnclass=$1`, vc)
+	}
+	cleanup()
+	defer cleanup()
+
+	verified, err := d.AddFinding(0, 0, vc, "已证实", "medium", "s", "curl → 200", "tester", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := d.AddFinding(0, 0, vc, "待复核", "high", "s", "仅截图描述", "tester", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unverified, err := d.AddFinding(0, 0, vc, "未验证", "critical", "s", "", "tester", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AddFinding(0, 0, vc, "低危", "low", "s", "", "tester", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.Exec(`INSERT INTO traffic_evidence_snapshots
+		(id, source_traffic_id, captured_at, url, method, status, content_type, req_head, resp_head, req_hash, resp_hash, req_len, resp_len)
+		VALUES ($1,'test',0,'http://demo.local/','GET',200,'text/html','GET / HTTP/1.1','HTTP/1.1 200 OK','rq','rs',1,1)`, snapID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
+		VALUES ($1,$2,'proof','',0)`, verified, snapID); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		tier string
+		want int64
+	}{
+		{FindingEvidenceVerified, verified},
+		{FindingEvidenceNeedsReview, review},
+		{FindingEvidenceUnverified, unverified},
+	}
+	for _, c := range cases {
+		items, total, err := d.ListFindingsPage(FindingFilter{VulnClass: vc, Evidence: c.tier}, 1, 20)
+		if err != nil || total != 1 || len(items) != 1 || items[0].ID != c.want {
+			t.Fatalf("%s: items=%v total=%d err=%v want=%d", c.tier, items, total, err, c.want)
+		}
+	}
+	if _, total, err := d.ListFindingsPage(FindingFilter{VulnClass: vc}, 1, 20); err != nil || total != 4 {
+		t.Fatalf("no evidence filter: total=%d err=%v", total, err)
+	}
+
+	// 统计口径：当前库含本次四条，三级各至少 1（不排除其它测试遗留行）。
+	st, err := d.FindingStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Verified < 1 || st.NeedsReview < 1 || st.Unverified < 1 {
+		t.Fatalf("stats tiers: verified=%d needs_review=%d unverified=%d",
+			st.Verified, st.NeedsReview, st.Unverified)
+	}
+}

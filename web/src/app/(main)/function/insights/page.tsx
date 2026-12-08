@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { api } from "@/lib/api";
+import { fmtTokens } from "@/lib/format";
 import type { BenchmarkSummary, Insights } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -19,12 +20,6 @@ const trendConfig = {
   medium: { label: "中危", color: "hsl(45 93% 47%)" },
   low: { label: "低危", color: "hsl(160 60% 45%)" },
 } satisfies ChartConfig;
-
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
 
 function fmtPct(v: number): string {
   return `${Math.round(v * 100)}%`;
@@ -172,10 +167,11 @@ export default function InsightsPage() {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <p className="text-muted-foreground text-[11px]">
-            成功率 = 目标全部达成的任务占比；误报率 = 误报 / 漏洞；未验证率 = high/critical 中
+            成功率 = 目标全部达成的任务占比；误报率 = 误报 / 漏洞；已证实率 = high/critical 中
+            绑定 proof/verification 级流量的占比；未验证率 = high/critical 中
             「无证据文本且未绑流量」的占比。用于跨版本对比，以及判断 C5「出报告前自验证」是否加码。
           </p>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
             <div className="rounded-lg border px-3 py-2">
               <div className="text-[10px] text-muted-foreground">任务成功率</div>
               <div className="font-semibold text-xl tabular-nums">
@@ -192,6 +188,15 @@ export default function InsightsPage() {
               </div>
               <div className="text-[10px] text-muted-foreground">
                 {bench ? `${bench.false_positives} / ${bench.findings}` : "-"}
+              </div>
+            </div>
+            <div className="rounded-lg border px-3 py-2">
+              <div className="text-[10px] text-muted-foreground">高危已证实率</div>
+              <div className="font-semibold text-xl tabular-nums text-emerald-600">
+                {bench && bench.high_risk > 0 ? fmtPct(bench.verified_rate) : "—"}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                {bench ? `${bench.verified_high} / ${bench.high_risk} 条 high/critical` : "-"}
               </div>
             </div>
             <div className="rounded-lg border px-3 py-2">
@@ -226,6 +231,7 @@ export default function InsightsPage() {
                   <th className="px-3 py-2 text-right font-medium">目标</th>
                   <th className="px-3 py-2 text-right font-medium">漏洞</th>
                   <th className="px-3 py-2 text-right font-medium">误报</th>
+                  <th className="px-3 py-2 text-right font-medium">高危已证实</th>
                   <th className="px-3 py-2 text-right font-medium">高危未验证</th>
                   <th className="px-3 py-2 text-right font-medium">Token</th>
                   <th className="px-3 py-2 text-right font-medium">时长</th>
@@ -243,6 +249,13 @@ export default function InsightsPage() {
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{t.findings}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{t.false_positives}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {t.verified_high > 0 ? (
+                        <span className="text-emerald-600">{t.verified_high}</span>
+                      ) : (
+                        <span className="text-muted-foreground">0</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums">
                       {t.unverified_high > 0 ? (
                         <span className="text-orange-500">{t.unverified_high}</span>

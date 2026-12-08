@@ -280,6 +280,82 @@ func (d *DB) GetFindingTraffic(ctx context.Context, findingID int64) (out *Findi
 	return
 }
 
+// EvidenceVerifyCandidate 是证据自动复核的候选发现：critical/high、还没有
+// proof/verification 级绑定，但至少有一条可重放的基线/支撑流量。
+type EvidenceVerifyCandidate struct {
+	FindingID int64  `json:"finding_id,string"`
+	Name      string `json:"name"`
+	VulnClass string `json:"vulnclass"`
+	Severity  string `json:"severity"`
+	Status    string `json:"status"`
+}
+
+// EvidenceVerifyCandidates 圈出某任务里值得做证据自动复核的发现。
+// 已经有 proof/verification 绑定的不在此列——那些已被人工/Agent 证实，
+// 复核只会重复发请求；完全没有绑定流量的也无从重放。
+func (d *DB) EvidenceVerifyCandidates(taskID int64, limit int) ([]EvidenceVerifyCandidate, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := d.Query(`
+SELECT f.id, COALESCE(NULLIF(f.name,''),''), COALESCE(f.vulnclass,''), f.severity, f.status
+FROM findings f
+WHERE f.task_id=$1 AND f.severity IN ('critical','high')
+  AND EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=f.id)
+  AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=f.id AND b.role IN ('proof','verification'))
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 ELSE 1 END, f.id
+LIMIT $2`, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []EvidenceVerifyCandidate{}
+	for rows.Next() {
+		var c EvidenceVerifyCandidate
+		if err := rows.Scan(&c.FindingID, &c.Name, &c.VulnClass, &c.Severity, &c.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// PopulateTrafficBindings 为报告装配补齐每条发现的流量绑定与证据版本。
+// 列表查询（findingSelectCols）只带 traffic_count 子查询、不联查绑定，而报告
+// 需要按 binding 的 role 判定「已证实 / 待复核」，因此统一在此补一次。
+// 单条发现已被删除（ErrFindingNotFound）时跳过，不影响其余。
+func (d *DB) PopulateTrafficBindings(ctx context.Context, findings []*DBFinding) error {
+	if len(findings) == 0 {
+		return nil
+	}
+	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		for _, f := range findings {
+			if f == nil {
+				continue
+			}
+			tr, err := FindingTrafficTx(tx, f.ID)
+			if err != nil {
+				if errors.Is(err, ErrFindingNotFound) {
+					continue
+				}
+				return err
+			}
+			f.TrafficBindings = tr.Bindings
+			f.TrafficCount = len(tr.Bindings)
+			f.EvidenceVersion = tr.Version
+			f.ReportEvidenceVersion = tr.ReportVersion
+			f.HasVerifyTraffic = false
+			for _, b := range tr.Bindings {
+				if b.Role == "proof" || b.Role == "verification" {
+					f.HasVerifyTraffic = true
+					break
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, version int64, role, note *string, remove bool, order []int64) error {
 	if role != nil && !ValidTrafficRole(*role) {
 		return errors.New("无效的流量用途")

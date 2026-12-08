@@ -54,6 +54,86 @@ FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.id=?`, id).
 	return strings.ToUpper(method), rawURL, h, reqBody, nil
 }
 
+// ReplayResult 是一次重放的响应摘要。Body 不参与 JSON 序列化——agent 工具
+// 输出里用字符串形态的 body，内部调用方（证据复核）直接读字节做比对。
+type ReplayResult struct {
+	Status     int               `json:"status"`
+	StatusText string            `json:"status_text"`
+	URL        string            `json:"url"`
+	Method     string            `json:"method"`
+	Headers    map[string]string `json:"headers"`
+	Body       []byte            `json:"-"`
+	Bytes      int               `json:"bytes"`
+	Millis     int64             `json:"millis"`
+	Truncated  bool              `json:"truncated"`
+}
+
+// RecordedRequest 取一条录制请求的 method/URL/头/正文，供平台内部（证据自动
+// 复核）重放使用。与 http_replay 工具同一读取口径：正文是截断 blob 的条目
+// 无法完整重放，会显式报错而不是拿残缺正文去比目标响应。
+func (t *Traffic) RecordedRequest(id string) (method, rawURL string, header http.Header, body []byte, err error) {
+	return t.replayRequest(id)
+}
+
+// ReplayRaw 用给定请求原文向目标重放一次，走平台出口（隐藏服务按 host 分流、
+// 捕获开启时经记录代理留痕）。timeout<=0 时默认 30 秒，上限 120 秒。
+func (t *Traffic) ReplayRaw(ctx context.Context, method, rawURL string, header http.Header, body []byte, timeout time.Duration) (*ReplayResult, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("url 必须是含 scheme 的绝对 URL（如 http://target/api）")
+	}
+	var rdr io.Reader
+	if len(body) > 0 {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
+	if err != nil {
+		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+	if header != nil {
+		req.Header = header.Clone()
+	}
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, // 授权测试：自签证书常态
+		TLSHandshakeTimeout: 15 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+	if upstream, perr := t.pickUpstream(req); perr == nil && upstream != nil {
+		if perr := proxyprobe.ConfigureTransport(tr, upstream.String(), proxyprobe.HiddenProxies{}); perr != nil {
+			return nil, fmt.Errorf("出口代理解析失败: %w", perr)
+		}
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if timeout > 120*time.Second {
+		timeout = 120 * time.Second
+	}
+	client := &http.Client{Transport: tr, Timeout: timeout}
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 200_000))
+	head := make(map[string]string, len(resp.Header))
+	for k, v := range resp.Header {
+		head[k] = strings.Join(v, ", ")
+	}
+	return &ReplayResult{
+		Status:     resp.StatusCode,
+		StatusText: resp.Status,
+		URL:        resp.Request.URL.String(),
+		Method:     method,
+		Headers:    head,
+		Body:       raw,
+		Bytes:      len(raw),
+		Millis:     time.Since(start).Milliseconds(),
+		Truncated:  len(raw) >= 200_000,
+	}, nil
+}
+
 // ReplayTool 构造 http_replay 工具（由 Traffic.Tools() 汇入 agent 工具集）。
 // 走平台出口：捕获开时上游是记录代理，重放流量自动留痕；关闭时走全局代理/
 // 直连。.onion/.i2p 按 host 分流（与 http_request 口径一致）。
@@ -125,56 +205,21 @@ func (t *Traffic) ReplayTool() actool.CoreTool {
 			if a.Body != "" {
 				reqBody = []byte(a.Body)
 			}
-			var rdr io.Reader
-			if len(reqBody) > 0 {
-				rdr = bytes.NewReader(reqBody)
-			}
-			req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
-			if err != nil {
-				return actool.Errorf("构造请求失败: " + err.Error()), nil
-			}
-			req.Header = header
-			// 出口：与录制同链路。pickUpstream 按 .onion/.i2p → 专属代理 → 代理池
-			// → 全局上游分流；未配置代理时直连。
-			tr := &http.Transport{
-				TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, // 授权测试：自签证书常态
-				TLSHandshakeTimeout: 15 * time.Second,
-			}
-			if upstream, perr := t.pickUpstream(req); perr == nil && upstream != nil {
-				if perr := proxyprobe.ConfigureTransport(tr, upstream.String(), proxyprobe.HiddenProxies{}); perr != nil {
-					return actool.Errorf("出口代理解析失败: " + perr.Error()), nil
-				}
-			}
-			timeout := a.Timeout
-			if timeout <= 0 {
-				timeout = 30
-			}
-			if timeout > 120 {
-				timeout = 120
-			}
-			client := &http.Client{Transport: tr, Timeout: time.Duration(timeout) * time.Second}
-			start := time.Now()
-			resp, derr := client.Do(req)
+			timeout := time.Duration(a.Timeout) * time.Second
+			res, derr := t.ReplayRaw(ctx, method, rawURL, header, reqBody, timeout)
 			if derr != nil {
 				return actool.Errorf(fmt.Sprintf("重放失败：%v（先查出口代理是否可达，不要直接判目标封板）", derr)), nil
 			}
-			defer resp.Body.Close()
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 200_000))
-			ms := time.Since(start).Milliseconds()
-			head := make(map[string]string, len(resp.Header))
-			for k, v := range resp.Header {
-				head[k] = strings.Join(v, ", ")
-			}
 			out := map[string]any{
-				"status":      resp.StatusCode,
-				"status_text": resp.Status,
-				"url":         resp.Request.URL.String(),
-				"method":      method,
-				"headers":     head,
-				"body":        string(raw),
-				"bytes":       len(raw),
-				"millis":      ms,
-				"truncated":   len(raw) >= 200_000,
+				"status":      res.Status,
+				"status_text": res.StatusText,
+				"url":         res.URL,
+				"method":      res.Method,
+				"headers":     res.Headers,
+				"body":        string(res.Body),
+				"bytes":       res.Bytes,
+				"millis":      res.Millis,
+				"truncated":   res.Truncated,
 			}
 			b, _ := json.Marshal(out)
 			return actool.Text(string(b)), nil

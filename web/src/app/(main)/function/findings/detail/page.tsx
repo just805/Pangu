@@ -200,6 +200,22 @@ function FindingDetailInner() {
           </Button>
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
+          {finding.evidence_status && (
+            <StatusBadge
+              domain="evidence"
+              value={finding.evidence_status}
+              dot
+              title="证据分级：已证实=有 proof/verification 级流量证据；待复核/未验证需人工复核"
+            />
+          )}
+          {finding.retest_verdict && (
+            <StatusBadge
+              domain="retest"
+              value={finding.retest_verdict}
+              dot
+              title="最近一次复测的结论"
+            />
+          )}
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">来源任务 #{finding.source_task_id} · 只读</Badge>
           )}

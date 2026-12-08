@@ -43,6 +43,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
+  EvidenceTier,
   Finding,
   FindingAssetNode,
   FindingGroup,
@@ -124,15 +125,26 @@ const EMPTY_STATS: FindingStats = {
   high: 0,
   medium: 0,
   low: 0,
+  verified: 0,
+  needs_review: 0,
+  unverified: 0,
   vulnclasses: [],
   tasks: [],
 };
+
+// 证据分级筛选与统计共用同一份定义（与报告/徽标口径一致）。
+const EVIDENCE_TIERS: { key: EvidenceTier; label: string; dot: string }[] = [
+  { key: "verified", label: "已证实", dot: "bg-emerald-500" },
+  { key: "needs_review", label: "待复核", dot: "bg-amber-500" },
+  { key: "unverified", label: "未验证", dot: "bg-red-500" },
+];
 
 export default function FindingsPage() {
   const [view, setView] = React.useState<FindingView>("flat");
   const [severity, setSeverity] = React.useState<"all" | Severity>("all");
   const [status, setStatus] = React.useState<"all" | FindingStatus>("all");
   const [vulnclass, setVulnclass] = React.useState<string>("all");
+  const [evidence, setEvidence] = React.useState<"all" | EvidenceTier>("all");
   const [task, setTask] = React.useState<string>("all");
   const [sort, setSort] = React.useState<"severity" | "time">("severity");
   const [search, setSearch] = React.useState("");
@@ -162,7 +174,7 @@ export default function FindingsPage() {
   const retestRefreshVersion = React.useRef(0);
   const [deepenDescription, setDeepenDescription] = React.useState("");
   const [deepening, setDeepening] = React.useState(false);
-  const filterFingerprint = JSON.stringify([severity, status, vulnclass, task, sort, query]);
+  const filterFingerprint = JSON.stringify([severity, status, vulnclass, task, evidence, sort, query]);
   const activeFilterFingerprint = React.useRef(filterFingerprint);
   activeFilterFingerprint.current = filterFingerprint;
 
@@ -202,6 +214,7 @@ export default function FindingsPage() {
           status?: unknown;
           vulnclass?: unknown;
           task?: unknown;
+          evidence?: unknown;
           sort?: unknown;
         };
         if (FINDING_VIEWS.includes(parsed.view as FindingView)) setView(parsed.view as FindingView);
@@ -210,6 +223,9 @@ export default function FindingsPage() {
         }
         if (parsed.status === "all" || FINDING_STATUSES.includes(parsed.status as FindingStatus)) {
           setStatus(parsed.status as "all" | FindingStatus);
+        }
+        if (parsed.evidence === "all" || EVIDENCE_TIERS.some((tier) => tier.key === parsed.evidence)) {
+          setEvidence(parsed.evidence as "all" | EvidenceTier);
         }
         if (typeof parsed.vulnclass === "string" && parsed.vulnclass) setVulnclass(parsed.vulnclass);
         if (typeof parsed.task === "string" && parsed.task) setTask(parsed.task);
@@ -225,9 +241,9 @@ export default function FindingsPage() {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, vulnclass, task, sort }),
+      JSON.stringify({ view, severity, status, vulnclass, task, evidence, sort }),
     );
-  }, [preferencesHydrated, severity, sort, status, task, view, vulnclass]);
+  }, [preferencesHydrated, evidence, severity, sort, status, task, view, vulnclass]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search.trim()), 300);
@@ -286,7 +302,7 @@ export default function FindingsPage() {
       await api.exportFindings({
         format: exportFormat,
         scope: exportScope,
-        filters: { severity, status, vulnclass, task, query, sort },
+        filters: { severity, status, vulnclass, task, evidence, query, sort },
         ids: [...selectedIds],
       });
       setExportOpen(false);
@@ -328,6 +344,7 @@ export default function FindingsPage() {
         status,
         vulnclass,
         task,
+        evidence,
         query,
         sort,
         assetScope: activeAssetScope ?? undefined,
@@ -339,7 +356,7 @@ export default function FindingsPage() {
       // Polling keeps the last successful snapshot visible.
       setFlat((current) => ({ ...current, loading: false }));
     }
-  }, [activeAssetScope, filterFingerprint, flatPage, flatPageSize, severity, status, vulnclass, task, query, sort]);
+  }, [activeAssetScope, filterFingerprint, flatPage, flatPageSize, evidence, severity, status, vulnclass, task, query, sort]);
 
   // loadAssetTree 取整棵资产树。树不随选中节点变化(否则选一下就塌成一条链),
   // 所以这里不带 assetScope。
@@ -349,7 +366,7 @@ export default function FindingsPage() {
     const request = ++assetTreeRequest.current;
     setAssetTree((current) => ({ ...current, loading: true }));
     try {
-      const result = await api.findingAssetTree({ severity, status, vulnclass, task, query, sort });
+      const result = await api.findingAssetTree({ severity, status, vulnclass, task, evidence, query, sort });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       setAssetTree({
         nodes: result.nodes ?? [],
@@ -364,7 +381,7 @@ export default function FindingsPage() {
       setAssetTree((current) => ({ ...current, loading: false }));
       toast.error(`资产树加载失败：${(e as Error).message}`);
     }
-  }, [filterFingerprint, severity, status, vulnclass, task, query, sort]);
+  }, [filterFingerprint, evidence, severity, status, vulnclass, task, query, sort]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -378,6 +395,7 @@ export default function FindingsPage() {
         status,
         vulnclass,
         task,
+        evidence,
         query,
         sort,
       });
@@ -388,7 +406,7 @@ export default function FindingsPage() {
     } catch {
       // Polling keeps the last successful snapshot visible.
     }
-  }, [filterFingerprint, page, pageSize, severity, status, vulnclass, task, query, sort]);
+  }, [filterFingerprint, page, pageSize, evidence, severity, status, vulnclass, task, query, sort]);
 
   const loadGroup = React.useCallback(
     async (key: string, groupPage: number, groupPageSize: number) => {
@@ -415,6 +433,7 @@ export default function FindingsPage() {
           status,
           vulnclass,
           task: key,
+          evidence,
           query,
           sort,
         });
@@ -447,7 +466,7 @@ export default function FindingsPage() {
         }));
       }
     },
-    [filterFingerprint, severity, status, vulnclass, query, sort],
+    [filterFingerprint, evidence, severity, status, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -843,6 +862,29 @@ export default function FindingsPage() {
                   </CardTitle>
                 </CardHeader>
               </Card>
+            );
+          })}
+        </div>
+
+        {/* 证据分级：既是统计也是筛选入口（再次点击取消）。口径与报告/徽标一致。 */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground text-xs">证据分级</span>
+          {EVIDENCE_TIERS.map((tier) => {
+            const active = evidence === tier.key;
+            return (
+              <Button
+                key={tier.key}
+                size="sm"
+                variant={active ? "secondary" : "outline"}
+                className="h-7 gap-1.5 px-2 text-xs"
+                aria-pressed={active}
+                title="按证据分级筛选；再次点击取消"
+                onClick={() => setEvidence(active ? "all" : tier.key)}
+              >
+                <span className={cn("size-1.5 rounded-full", tier.dot)} />
+                {tier.label}
+                <span className="text-muted-foreground tabular-nums">{stats[tier.key]}</span>
+              </Button>
             );
           })}
         </div>

@@ -115,7 +115,8 @@ func (s *Server) writeFindingPocZip(out io.Writer, f *db.DBFinding, stage string
 	if f.TaskID == nil || *f.TaskID <= 0 {
 		manifest.Notes = append(manifest.Notes, "finding 无关联任务，未收集任务附件；evidence、report 与已保留流量仍完整导出。")
 	}
-	if err := writeFindingZipEntry(zw, f, manifest.MarkdownFile, stage, now, redact); err != nil {
+	retests, _ := s.m.pg.ListFindingRetests(f.ID)
+	if err := writeFindingZipEntry(zw, f, manifest.MarkdownFile, stage, now, redact, map[int64][]*db.FindingRetest{f.ID: retests}); err != nil {
 		_ = zw.Close()
 		return err
 	}

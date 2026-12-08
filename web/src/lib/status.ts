@@ -75,6 +75,20 @@ const finding: Record<string, StatusMeta> = {
   risk_accepted: { label: "风险接受", tone: "violet" },
 };
 
+// 证据分级徽标：与报告里的「已证实 / 待复核 / 未验证」同一口径。
+const evidence: Record<string, StatusMeta> = {
+  verified: { label: "已证实", tone: "green" },
+  needs_review: { label: "待复核", tone: "amber" },
+  unverified: { label: "未验证", tone: "red" },
+};
+
+// 复测结论徽标：紧挨证据分级显示，表示人工/AI 复测是否复现。
+const retest: Record<string, StatusMeta> = {
+  reproduced: { label: "复测已复现", tone: "blue" },
+  fixed: { label: "复测已修复", tone: "green" },
+  inconclusive: { label: "复测无结论", tone: "slate" },
+};
+
 const engine: Record<string, StatusMeta> = {
   exploring: { label: "探索中", tone: "blue" },
   paused: { label: "已暂停", tone: "amber" },
@@ -114,6 +128,8 @@ const maps = {
   task,
   severity,
   finding,
+  evidence,
+  retest,
   engine,
   goal,
   audit,

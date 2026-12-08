@@ -131,6 +131,22 @@ func (r *FindingRetest) InitialMessage() string {
 	return msg
 }
 
+// CreateAutomatedFindingRetest 写入一条由「证据自动复核」产生的已完成复测记录。
+// 它没有会话（conversation_id 为空），不发起 Agent，也不修改 findings.status——
+// 自动比对只产出结论与比对明细，人工分拣仍由用户决定。记录复用复测徽标链路，
+// 前端无需新增状态字段。
+func (d *DB) CreateAutomatedFindingRetest(ctx context.Context, findingID int64, verdict, summary, evidence string, snapshot json.RawMessage) (*FindingRetest, error) {
+	if verdict != "reproduced" && verdict != "fixed" && verdict != "inconclusive" {
+		return nil, errors.New("verdict 必须为 reproduced / fixed / inconclusive")
+	}
+	if len(snapshot) == 0 || !json.Valid(snapshot) {
+		snapshot = json.RawMessage(`{}`)
+	}
+	return scanRetest(d.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,status,verdict,notes,summary,evidence,snapshot,started_at,finished_at)
+VALUES ($1,'completed',$2,'自动证据复核',$3,$4,$5,now(),now()) RETURNING `+retestCols,
+		findingID, verdict, strings.TrimSpace(summary), strings.TrimSpace(evidence), snapshot))
+}
+
 func (d *DB) ListFindingRetests(findingID int64) ([]*FindingRetest, error) {
 	rows, err := d.Query(`SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC`, findingID)
 	if err != nil {
@@ -334,6 +350,35 @@ ORDER BY r.finding_id, r.id DESC`, taskID)
 			return nil, err
 		}
 		out[s.FindingID] = s
+	}
+	return out, rows.Err()
+}
+
+// LatestRetestVerdicts 批量取多条发现的最近一次复测结论（无复测的不出现在结果里）。
+// 发现列表/详情据此在证据徽标旁标注「复测已复现/已修复」，无需逐条查询。
+func (d *DB) LatestRetestVerdicts(findingIDs []int64) (map[int64]string, error) {
+	out := map[int64]string{}
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`
+SELECT DISTINCT ON (finding_id) finding_id, COALESCE(verdict,'')
+FROM finding_retests
+WHERE finding_id = ANY($1)
+ORDER BY finding_id, id DESC`, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var verdict string
+		if err := rows.Scan(&id, &verdict); err != nil {
+			return nil, err
+		}
+		if verdict != "" {
+			out[id] = verdict
+		}
 	}
 	return out, rows.Err()
 }

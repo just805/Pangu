@@ -24,6 +24,7 @@ export interface Task {
   queued?: boolean;
   active?: boolean;
   in_flight?: number;
+  persistence_pending?: number; // 未清除/未验证的保持项数量（P0）
   findings?: { critical: number; high: number; medium: number; low: number }; // 已登记漏洞数(按严重度分档)
   last_activity?: string;
   stalled?: boolean;
@@ -526,6 +527,8 @@ export interface BenchmarkTask {
   low: number;
   false_positives: number;
   confirmed: number;
+  high_risk: number;
+  verified_high: number;
   unverified_high: number;
   retest_reproduced: number;
   retest_fixed: number;
@@ -543,6 +546,10 @@ export interface BenchmarkSummary {
   findings: number;
   false_positives: number;
   false_positive_rate: number;
+  // 高危证据分级：high_risk 总数、其中有 proof/verification 绑定的条数。
+  high_risk: number;
+  verified_high: number;
+  verified_rate: number;
   unverified_high: number;
   unverified_rate: number;
   total_tokens: number;
@@ -766,11 +773,18 @@ export interface FindingAsset {
   label: string;
 }
 
+// 证据分级（只读自检）：verified=已证实 / needs_review=待复核 /
+// unverified=未验证；空=中低危且无机械证据，不展示徽标。
+export type EvidenceTier = "verified" | "needs_review" | "unverified";
+
 export interface Finding {
   traffic_count?: number;
   evidence_version?: number;
   report_evidence_version?: number;
   report_stale?: boolean;
+  evidence_status?: EvidenceTier;
+  // 最近一次复测结论：reproduced / fixed / inconclusive；空 = 未复测。
+  retest_verdict?: string;
   id: string;
   finding_id?: string; // 独立 findings 表的行 id,状态更新的句柄(任务内旧节点可能缺失)
   vulnclass: string;
@@ -834,6 +848,10 @@ export interface FindingStats {
   high: number;
   medium: number;
   low: number;
+  // 证据分级（只统计当前库中的行，不含归档任务的聚合快照）。
+  verified: number;
+  needs_review: number;
+  unverified: number;
   vulnclasses: string[];
   tasks: FindingTaskOption[];
 }
@@ -855,6 +873,7 @@ export interface FindingQuery {
   status?: "all" | FindingStatus;
   vulnclass?: string;
   task?: string; // 任务 id;"all"/空 = 不按任务筛选
+  evidence?: "all" | EvidenceTier; // 证据分级筛选
   query?: string;
   sort?: "severity" | "time";
   // 资产树节点 key;选中一个节点 = 选中它的整棵子树。空 = 不按资产筛选。
@@ -1040,6 +1059,29 @@ export interface RetestState {
   finding_id: number;
   status: "pending" | "running" | "completed" | "failed" | "stopped";
   verdict: "" | "reproduced" | "fixed" | "inconclusive";
+}
+
+// 证据复核（C5）：手动重放已绑定流量后的逐条比对结果。
+export interface EvidenceVerifyItem {
+  finding_id: string;
+  name: string;
+  vulnclass: string;
+  severity: Severity;
+  snapshot_id?: string;
+  traffic_id?: string;
+  role?: string;
+  url?: string;
+  baseline_status?: number;
+  replay_status?: number;
+  verdict: "reproduced" | "fixed" | "inconclusive" | "skipped";
+  reason: string;
+  retest_id?: number;
+}
+
+export interface EvidenceVerifyResult {
+  enabled: boolean;
+  items: EvidenceVerifyItem[];
+  summary: Record<string, number>;
 }
 
 export interface Conversation {
@@ -1363,6 +1405,8 @@ export interface Settings {
   task_budget_warn_pct?: number; // 软提醒阈值百分比，默认 80，范围 50–95
   // 证据逐字回验（v0.4.29）：off=关闭 / warn=只提示（默认）/ block=critical/high 无出处打回。
   finding_evidence_verify?: "off" | "warn" | "block";
+  // 证据复核（C5）：开启后允许手动重放已绑定流量比对目标现状；默认关。
+  evidence_replay_enabled?: boolean;
   // 工具输出注入告警（v0.4.29）：命中高精度注入特征时提醒模型「当数据不当指令」。
   tool_output_injection_guard?: boolean; // 默认 true
   // LLM 轮询(故障转移)。默认关；开启后「未指定模型」的 agent 在当前配置不可用

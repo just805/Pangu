@@ -9,6 +9,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import type {
   ActiveFindingRetest,
   RetestCandidate,
+  EvidenceVerifyResult,
   DataPreviewPayload,
   RetestState,
   Activity,
@@ -232,29 +233,6 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // 认证靠 HttpOnly cookie：EventSource 的同源请求浏览器自动携带 cookie（cookie
 // 不区分端口，dev 直连 :8787 同样带上）。不再拼 ?token= ——JWT 进访问日志/
 // Referer 是实打实的会话劫持面，后端已同步移除 query token 通道。
-// mockReport returns a canned Markdown report for the demo.
-function mockReport(_task?: string): string {
-  return `# PANGU 渗透测试报告 — Acme Corp
-
-## 概览
-- 范围：acme.com（含 www / admin / api / shop / vpn 子域）
-- 已确认发现：6 项（高危 3 · 中危 3 · 低危 2）
-- 引擎模式：exploring
-
-## 关键发现
-1. **[高] 后台默认口令** admin.acme.com admin/admin123 → 可完全接管后台。
-2. **[高] SQL 注入** www.acme.com/search?q= → 可读取 acme_prod 库。
-3. **[高] IDOR** api.acme.com/v1/orders?id= → 可越权读取他人订单（含手机号/地址）。
-4. **[中] 反射型 XSS**、**暴露 .git 源码**、**登录无速率限制**。
-
-## 建议
-- 后台强制改密 + 启用 MFA、封禁默认口令。
-- search 接口参数化查询、输出编码。
-- API 增加对象级授权校验（IDOR）、更换强 JWT 密钥。
-
-> （demo）本报告由 mock 数据生成，仅用于界面演示。`;
-}
-
 export function sseUrl(path: string): string {
   const base =
     process.env.NEXT_PUBLIC_SSE_BASE ??
@@ -262,6 +240,91 @@ export function sseUrl(path: string): string {
       ? `${window.location.protocol}//${window.location.hostname}:8787`
       : "");
   return `${base}${path}`;
+}
+
+// 保持项清除清单（P0）。与后端 db.persistence_items 对应。
+export interface PersistenceItem {
+  id: number;
+  task_id: number;
+  asset_id?: number;
+  kind: string;
+  name: string;
+  location: string;
+  technique: string;
+  status: "pending" | "cleaned" | "verified" | "waived";
+  risk: "low" | "medium" | "high";
+  created_evidence: string;
+  cleanup_command: string;
+  cleanup_evidence: string;
+  verify_evidence: string;
+  waiver_reason: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface PersistenceSummary {
+  total: number;
+  pending: number;
+  cleaned: number;
+  verified: number;
+  waived: number;
+  unresolved: number;
+}
+export interface PersistenceList {
+  items: PersistenceItem[];
+  summary: PersistenceSummary;
+}
+export interface PersistenceInput {
+  kind: string;
+  location: string;
+  name?: string;
+  technique?: string;
+  risk?: string;
+  created_evidence: string;
+  cleanup_command?: string;
+  asset_id?: number;
+  note?: string;
+}
+
+// 代码资产（M-02）。last_scan_commit 是增量扫描基线。
+export interface CodeAsset {
+  id: number;
+  company_id?: number;
+  task_id: number;
+  name: string;
+  kind: string;
+  location: string;
+  default_branch?: string;
+  language?: string;
+  last_scan_commit?: string;
+  file_count: number;
+  loc: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface CodeScanResultRow {
+  id?: number;
+  code_asset_id: number;
+  scanner: string;
+  rule_id: string;
+  severity: string;
+  file_path: string;
+  line_start?: number;
+  line_end?: number;
+  snippet?: string;
+  package_name?: string;
+  package_version?: string;
+  package_ecosystem?: string;
+  fingerprint: string;
+}
+export interface CodeAssetDetail {
+  asset: CodeAsset;
+  summary: {
+    total?: number;
+    by_scanner?: Record<string, number>;
+    by_severity?: Record<string, number>;
+  };
+  sinks: CodeScanResultRow[];
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -285,6 +348,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.severity && q.severity !== "all") p.set("severity", q.severity);
   if (q.status && q.status !== "all") p.set("status", q.status);
   if (q.vulnclass && q.vulnclass !== "all") p.set("vulnclass", q.vulnclass);
+  if (q.evidence && q.evidence !== "all") p.set("evidence", q.evidence);
   if (q.task && q.task !== "all") p.set("task_id", q.task);
   if (q.query?.trim()) p.set("q", q.query.trim());
   if (q.sort) p.set("sort", q.sort);
@@ -348,6 +412,22 @@ export const api = {
   tasks: () =>
     get<{ tasks: Task[]; active: string }>("/tasks").then((r) => ({ tasks: arr(r.tasks), active: r.active ?? "" })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  persistence: (taskId: string) =>
+    get<PersistenceList>(`/tasks/${encodeURIComponent(taskId)}/persistence`),
+  registerPersistence: (taskId: string, body: PersistenceInput) =>
+    post<{ id: number }>(`/tasks/${encodeURIComponent(taskId)}/persistence`, body),
+  updatePersistence: (
+    taskId: string,
+    pid: number,
+    body: { status: string; evidence?: string; waiver_reason?: string },
+  ) => patch<{ ok: boolean }>(`/tasks/${encodeURIComponent(taskId)}/persistence/${pid}`, body),
+
+  // ---- code assets (M-02) ----
+  codeAssets: (companyId?: number) =>
+    get<{ assets: CodeAsset[] }>(
+      `/code-assets${companyId && companyId > 0 ? `?company_id=${companyId}` : ""}`,
+    ),
+  codeAsset: (id: number) => get<CodeAssetDetail>(`/code-assets/${id}`),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -860,6 +940,10 @@ export const api = {
     ).then((r) => ({ candidates: arr(r.candidates), states: arr(r.retest_states) })),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
+  // 证据复核（C5）：手动重放任务内 critical/high 的已绑定流量，返回逐条比对结果。
+  // 开关关闭时后端返回 409，由调用方提示去系统设置开启。
+  verifyTaskEvidence: (taskId: string) =>
+    post<EvidenceVerifyResult>(`/tasks/${encodeURIComponent(taskId)}/evidence/verify`, {}),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
   tokenStats: (task?: string) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
@@ -1328,7 +1412,12 @@ export const api = {
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
   report: async (task?: string) => {
-    if (MOCK) return mockReport(task);
+    if (MOCK) {
+      // 演示报告文本放在 mock 模块内：生产构建里该模块被别名成空桩，
+      // 文本不会进入静态产物（此前内联在这里会被打进包）。
+      const { mockReport } = await import("@/lib/mock/handler");
+      return mockReport(task);
+    }
     const token = getToken();
     const r = await fetch(`/api/report${tq(task)}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},

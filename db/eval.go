@@ -21,47 +21,55 @@ import (
 
 // BenchmarkTask 是单个任务的评测行。
 type BenchmarkTask struct {
-	TaskID           int64  `json:"task_id"`
-	Name             string `json:"name"`
-	Status           string `json:"status"`
-	GoalsTotal       int    `json:"goals_total"`
-	GoalsMet         int    `json:"goals_met"`
-	Success          bool   `json:"success"`
-	Findings         int    `json:"findings"`
-	Critical         int    `json:"critical"`
-	High             int    `json:"high"`
-	Medium           int    `json:"medium"`
-	Low              int    `json:"low"`
-	FalsePositives   int    `json:"false_positives"`
-	Confirmed        int    `json:"confirmed"`
-	UnverifiedHigh   int    `json:"unverified_high"`
-	RetestReproduced int    `json:"retest_reproduced"`
-	RetestFixed      int    `json:"retest_fixed"`
-	Tokens           int64  `json:"tokens"`
-	DurationMinutes  int64  `json:"duration_minutes"`
+	TaskID         int64  `json:"task_id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	GoalsTotal     int    `json:"goals_total"`
+	GoalsMet       int    `json:"goals_met"`
+	Success        bool   `json:"success"`
+	Findings       int    `json:"findings"`
+	Critical       int    `json:"critical"`
+	High           int    `json:"high"`
+	Medium         int    `json:"medium"`
+	Low            int    `json:"low"`
+	FalsePositives int    `json:"false_positives"`
+	Confirmed      int    `json:"confirmed"`
+	// HighRisk / VerifiedHigh / UnverifiedHigh：high/critical 总数、其中有
+	// proof/verification 级流量绑定的条数、以及既无证据文本也无绑定的条数。
+	HighRisk         int   `json:"high_risk"`
+	VerifiedHigh     int   `json:"verified_high"`
+	UnverifiedHigh   int   `json:"unverified_high"`
+	RetestReproduced int   `json:"retest_reproduced"`
+	RetestFixed      int   `json:"retest_fixed"`
+	Tokens           int64 `json:"tokens"`
+	DurationMinutes  int64 `json:"duration_minutes"`
 }
 
 // BenchmarkSummary 是任务集合的聚合结果。
 type BenchmarkSummary struct {
-	Days              int             `json:"days"`
-	From              string          `json:"from"`
-	To                string          `json:"to"`
-	TaskCount         int             `json:"task_count"`
-	SuccessCount      int             `json:"success_count"`
-	SuccessRate       float64         `json:"success_rate"`
-	Findings          int             `json:"findings"`
-	FalsePositives    int             `json:"false_positives"`
-	FalsePositiveRate float64         `json:"false_positive_rate"`
-	UnverifiedHigh    int             `json:"unverified_high"`
-	UnverifiedRate    float64         `json:"unverified_rate"`
-	TotalTokens       int64           `json:"total_tokens"`
-	AvgTokens         float64         `json:"avg_tokens"`
-	AvgDurationMin    float64         `json:"avg_duration_minutes"`
-	Tasks             []BenchmarkTask `json:"tasks"`
+	Days              int     `json:"days"`
+	From              string  `json:"from"`
+	To                string  `json:"to"`
+	TaskCount         int     `json:"task_count"`
+	SuccessCount      int     `json:"success_count"`
+	SuccessRate       float64 `json:"success_rate"`
+	Findings          int     `json:"findings"`
+	FalsePositives    int     `json:"false_positives"`
+	FalsePositiveRate float64 `json:"false_positive_rate"`
+	HighRisk          int     `json:"high_risk"`
+	VerifiedHigh      int     `json:"verified_high"`
+	// VerifiedRate = verified_high / high_risk（0 时不计算）。
+	VerifiedRate   float64         `json:"verified_rate"`
+	UnverifiedHigh int             `json:"unverified_high"`
+	UnverifiedRate float64         `json:"unverified_rate"`
+	TotalTokens    int64           `json:"total_tokens"`
+	AvgTokens      float64         `json:"avg_tokens"`
+	AvgDurationMin float64         `json:"avg_duration_minutes"`
+	Tasks          []BenchmarkTask `json:"tasks"`
 }
 
 type findingBenchCounts struct {
-	fp, confirmed, unverifiedHigh int
+	fp, confirmed, highRisk, verifiedHigh, unverifiedHigh int
 }
 
 // BenchmarkSummary 聚合最近 days 天内创建的任务（默认 90）。taskIDs 非空时只统计
@@ -113,6 +121,10 @@ func (d *DB) BenchmarkSummary(ctx context.Context, days int, taskIDs []int64) (*
 SELECT f.task_id,
        COUNT(*) FILTER (WHERE f.status='false_positive'),
        COUNT(*) FILTER (WHERE f.status='confirmed'),
+       COUNT(*) FILTER (WHERE f.severity IN ('critical','high')),
+       COUNT(*) FILTER (WHERE f.severity IN ('critical','high')
+                         AND EXISTS (SELECT 1 FROM finding_traffic_bindings b
+                                     WHERE b.finding_id=f.id AND b.role IN ('proof','verification'))),
        COUNT(*) FILTER (WHERE f.severity IN ('critical','high')
                          AND COALESCE(NULLIF(btrim(f.evidence),''),'')=''
                          AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=f.id))
@@ -125,7 +137,7 @@ GROUP BY f.task_id`, ids)
 		for frows.Next() {
 			var tid int64
 			var c findingBenchCounts
-			if err := frows.Scan(&tid, &c.fp, &c.confirmed, &c.unverifiedHigh); err != nil {
+			if err := frows.Scan(&tid, &c.fp, &c.confirmed, &c.highRisk, &c.verifiedHigh, &c.unverifiedHigh); err != nil {
 				frows.Close()
 				return nil, err
 			}
@@ -185,6 +197,8 @@ GROUP BY f.task_id, r.verdict`, ids)
 			Low:              m.Findings.Low,
 			FalsePositives:   fc.fp,
 			Confirmed:        fc.confirmed,
+			HighRisk:         fc.highRisk,
+			VerifiedHigh:     fc.verifiedHigh,
 			UnverifiedHigh:   fc.unverifiedHigh,
 			RetestReproduced: rt["reproduced"],
 			RetestFixed:      rt["fixed"],
@@ -230,6 +244,8 @@ func aggregateBenchmark(rows []BenchmarkTask) BenchmarkSummary {
 		}
 		out.Findings += r.Findings
 		out.FalsePositives += r.FalsePositives
+		out.HighRisk += r.HighRisk
+		out.VerifiedHigh += r.VerifiedHigh
 		out.UnverifiedHigh += r.UnverifiedHigh
 		out.TotalTokens += r.Tokens
 		if r.DurationMinutes > 0 {
@@ -244,6 +260,10 @@ func aggregateBenchmark(rows []BenchmarkTask) BenchmarkSummary {
 	if out.Findings > 0 {
 		out.FalsePositiveRate = round4(float64(out.FalsePositives) / float64(out.Findings))
 		out.UnverifiedRate = round4(float64(out.UnverifiedHigh) / float64(out.Findings))
+	}
+	// 已证实率只看高危：分母与报告/徽标的证据分级一致（high_risk 而非全部发现）。
+	if out.HighRisk > 0 {
+		out.VerifiedRate = round4(float64(out.VerifiedHigh) / float64(out.HighRisk))
 	}
 	if durCount > 0 {
 		out.AvgDurationMin = round4(float64(durSum) / float64(durCount))

@@ -3368,6 +3368,7 @@ export const settings: Settings = {
   task_budget_tokens: 0,
   task_budget_warn_pct: 80,
   finding_evidence_verify: "warn",
+  evidence_replay_enabled: false,
   tool_output_injection_guard: true,
 };
 

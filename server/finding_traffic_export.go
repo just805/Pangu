@@ -79,16 +79,16 @@ func redactRequestTarget(target string) string {
 	return sanitizePocSourceURL(target, true)
 }
 
-func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool) error {
+func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool, retests map[int64][]*db.FindingRetest) error {
 	zw := zip.NewWriter(out)
-	if err := writeFindingsZipEntries(zw, findings, stage, now, redact); err != nil {
+	if err := writeFindingsZipEntries(zw, findings, stage, now, redact, retests); err != nil {
 		zw.Close()
 		return err
 	}
 	return zw.Close()
 }
 
-func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool) error {
+func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, redact bool, retests map[int64][]*db.FindingRetest) error {
 	used := map[string]int{}
 	for _, f := range findings {
 		base := report.FindingFilename(f)
@@ -97,7 +97,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		if err := writeFindingZipEntry(zw, f, name, stage, now, redact); err != nil {
+		if err := writeFindingZipEntry(zw, f, name, stage, now, redact, retests); err != nil {
 			return err
 		}
 	}
@@ -107,7 +107,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 // writeFindingZipEntry writes one finding's Markdown and traffic evidence under
 // the caller-selected Markdown name. Batch exports keep their collision-safe
 // names; the single-finding PoC package uses the stable "finding.md".
-func writeFindingZipEntry(zw *zip.Writer, f *db.DBFinding, markdownName, stage string, now time.Time, redact bool) error {
+func writeFindingZipEntry(zw *zip.Writer, f *db.DBFinding, markdownName, stage string, now time.Time, redact bool, retests map[int64][]*db.FindingRetest) error {
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	w, err := zw.Create(markdownName)
 	if err != nil {
@@ -125,7 +125,7 @@ func writeFindingZipEntry(zw *zip.Writer, f *db.DBFinding, markdownName, stage s
 		}
 		markdownFinding = &fCopy
 	}
-	if _, err = io.WriteString(w, "\xef\xbb\xbf"+report.SingleFindingMarkdown(markdownFinding, now)); err != nil {
+	if _, err = io.WriteString(w, "\xef\xbb\xbf"+report.SingleFindingMarkdown(markdownFinding, now, retests[f.ID]...)); err != nil {
 		return err
 	}
 	for _, b := range f.TrafficBindings {
@@ -182,12 +182,12 @@ func writeFindingZipEntry(zw *zip.Writer, f *db.DBFinding, markdownName, stage s
 	return nil
 }
 
-func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, redact bool) error {
+func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, redact bool, retests map[int64][]*db.FindingRetest) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, redact)
+	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, redact, retests)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {

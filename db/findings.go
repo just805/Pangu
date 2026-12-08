@@ -19,6 +19,9 @@ type DBFinding struct {
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
 	TrafficBindings       []FindingTrafficBinding // populated only for export
+	// HasVerifyTraffic 表示至少绑定过一条 proof/verification 级流量。列表查询用
+	// EXISTS 子查询带出，避免为了证据状态徽标再联查绑定明细。
+	HasVerifyTraffic bool
 
 	ID              int64
 	TaskID          *int64
@@ -109,7 +112,8 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
- COALESCE(f.cvss_vector,''), f.cvss_score`
+ COALESCE(f.cvss_vector,''), f.cvss_score,
+ EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=f.id AND b.role IN ('proof','verification'))`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -122,7 +126,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.CVSSVector, &f.CVSSScore); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.CVSSVector, &f.CVSSScore, &f.HasVerifyTraffic); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -158,9 +162,12 @@ type FindingFilter struct {
 	Severity  string // high | medium | low
 	Status    string // pending | false_positive | ignored | resolved
 	VulnClass string
-	TaskID    string // 任务 id(字符串形式;空/非法 = 不按任务筛选)
-	Query     string // 名称/类型/摘要/证据/报告正文的模糊检索关键词
-	Sort      string // "severity" | "time"
+	// Evidence 证据分级筛选（C5）：verified / needs_review / unverified，
+	// 与 report.FindingVerifyTier 同一口径；空 = 不筛选。
+	Evidence string
+	TaskID   string // 任务 id(字符串形式;空/非法 = 不按任务筛选)
+	Query    string // 名称/类型/摘要/证据/报告正文的模糊检索关键词
+	Sort     string // "severity" | "time"
 	// ExcludeStatuses 排除的状态集合（报告交付用：误报/重复/忽略/风险接受
 	// 不该原样进客户 Word——v0.3.93 A7）。与 Status 互斥使用；空 = 不排除。
 	ExcludeStatuses []string
@@ -178,6 +185,22 @@ type FindingFilter struct {
 // absent. That includes rows created without a task and rows retained after their
 // originating task was deleted (the findings FK is ON DELETE SET NULL).
 const FindingUnassignedTask = "__unassigned__"
+
+// 证据分级筛选值（与 report.FindingVerifyTier 口径一致）。
+const (
+	FindingEvidenceVerified    = "verified"     // 有 proof/verification 级流量绑定
+	FindingEvidenceNeedsReview = "needs_review" // 高危但仅有文字/辅助证据
+	FindingEvidenceUnverified  = "unverified"   // 高危且既无证据文本也无流量绑定
+)
+
+// ValidFindingEvidence reports whether s is a known evidence tier.
+func ValidFindingEvidence(s string) bool {
+	switch s {
+	case FindingEvidenceVerified, FindingEvidenceNeedsReview, FindingEvidenceUnverified:
+		return true
+	}
+	return false
+}
 
 // where builds the WHERE clause (shared by the page and count queries) plus its
 // positional args. All values are parameterized; Query also escapes ILIKE
@@ -235,6 +258,29 @@ func (f FindingFilter) where() (string, []any) {
 	case len(f.assetIDs) > 0:
 		args = append(args, assetIDContainments(f.assetIDs))
 		conds = append(conds, fmt.Sprintf("f.asset_ids @> ANY($%d::jsonb[])", len(args)))
+	}
+	// 证据分级筛选（C5）：在 SQL 里按绑定角色与证据文本判定，保证分页计数准确。
+	switch f.Evidence {
+	case FindingEvidenceVerified:
+		conds = append(conds, `EXISTS (
+			SELECT 1 FROM finding_traffic_bindings b
+			WHERE b.finding_id = f.id AND b.role IN ('proof','verification')
+		)`)
+	case FindingEvidenceNeedsReview:
+		conds = append(conds, `f.severity IN ('critical','high')
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b
+				WHERE b.finding_id = f.id AND b.role IN ('proof','verification')
+			)
+			AND (f.evidence <> '' OR EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id
+			))`)
+	case FindingEvidenceUnverified:
+		conds = append(conds, `f.severity IN ('critical','high')
+			AND f.evidence = ''
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id
+			)`)
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
@@ -535,7 +581,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
-			&f.CVSSVector, &f.CVSSScore, &f.Report); err != nil {
+			&f.CVSSVector, &f.CVSSScore, &f.HasVerifyTraffic, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -548,12 +594,17 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 // and vuln-class filter — computed server-side so it stays exact regardless of
 // pagination.
 type FindingStats struct {
-	Total       int                 `json:"total"`
-	Pending     int                 `json:"pending"`
-	Critical    int                 `json:"critical"`
-	High        int                 `json:"high"`
-	Medium      int                 `json:"medium"`
-	Low         int                 `json:"low"`
+	Total    int `json:"total"`
+	Pending  int `json:"pending"`
+	Critical int `json:"critical"`
+	High     int `json:"high"`
+	Medium   int `json:"medium"`
+	Low      int `json:"low"`
+	// 证据分级（C5）。只统计当前库中的行：归档任务的聚合快照只存严重度计数，
+	// 不含绑定角色，无法还原分级。
+	Verified    int                 `json:"verified"`
+	NeedsReview int                 `json:"needs_review"`
+	Unverified  int                 `json:"unverified"`
 	VulnClasses []string            `json:"vulnclasses"`
 	Tasks       []FindingTaskOption `json:"tasks"` // 有漏洞的任务(供「按任务」下拉)
 }
@@ -579,8 +630,25 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 		COUNT(*) FILTER (WHERE severity = 'critical'),
 		COUNT(*) FILTER (WHERE severity = 'high'),
 		COUNT(*) FILTER (WHERE severity = 'medium'),
-		COUNT(*) FILTER (WHERE severity = 'low')
-		FROM findings`).Scan(&st.Total, &st.Pending, &st.Critical, &st.High, &st.Medium, &st.Low)
+		COUNT(*) FILTER (WHERE severity = 'low'),
+		COUNT(*) FILTER (WHERE EXISTS (
+			SELECT 1 FROM finding_traffic_bindings b
+			WHERE b.finding_id = findings.id AND b.role IN ('proof','verification')
+		)),
+		COUNT(*) FILTER (WHERE severity IN ('critical','high')
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b
+				WHERE b.finding_id = findings.id AND b.role IN ('proof','verification')
+			)
+			AND (evidence <> '' OR EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = findings.id
+			))),
+		COUNT(*) FILTER (WHERE severity IN ('critical','high') AND evidence = ''
+			AND NOT EXISTS (
+				SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = findings.id
+			))
+		FROM findings`).Scan(&st.Total, &st.Pending, &st.Critical, &st.High, &st.Medium, &st.Low,
+		&st.Verified, &st.NeedsReview, &st.Unverified)
 	if err != nil {
 		return nil, err
 	}
@@ -664,7 +732,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount,
-		&f.CVSSVector, &f.CVSSScore, &f.Report)
+		&f.CVSSVector, &f.CVSSScore, &f.HasVerifyTraffic, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -792,10 +860,16 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 // per-task view grafts onto its exploration-node findings.
 type FindingMeta struct {
 	TrafficCount int
+	// HasEvidence / HasVerifyTraffic 供任务详情「发现」Tab 计算证据分级：
+	// 节点 payload 里的证据是 JSON 片段，不能代表库里的证据文本，故从行上直接带出。
+	HasEvidence      bool
+	HasVerifyTraffic bool
 
-	ID       int64
-	Status   string
-	AssetIDs []int64
+	ID     int64
+	Status string
+	// RetestVerdict 是最近一次复测结论（reproduced/fixed/inconclusive）；空 = 未复测。
+	RetestVerdict string
+	AssetIDs      []int64
 }
 
 // FindingMetaByNodeID maps a task's finding node ids to their standalone-row
@@ -813,7 +887,11 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id) FROM findings
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids,
+		(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=findings.id),
+		COALESCE(NULLIF(btrim(evidence),''),'') <> '',
+		EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id=findings.id AND b.role IN ('proof','verification'))
+		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
 		return out, err
@@ -823,7 +901,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.HasEvidence, &m.HasVerifyTraffic); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)

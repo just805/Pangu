@@ -954,10 +954,14 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	list := s.m.List()
 	metrics, _ := s.m.PG().TaskListMetricsAll()
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
+	persistencePending, _ := s.m.PG().Persistence().UnresolvedByTask(r.Context())
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+			dto.PersistencePending = persistencePending[tid]
+		}
 		metric := metrics[t.ExpID]
 		dto.Tokens = tokenTotalDTO(metric.Tokens)
 		// prefer the live in-memory heartbeat (fresher) and fall back to the
@@ -1964,8 +1968,15 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			fs, _ := s.m.pg.ListFindings(500)
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
+			ids := make([]int64, 0, len(fs))
 			for _, f := range fs {
-				out = append(out, findingFromDB(f, assets))
+				ids = append(ids, f.ID)
+			}
+			verdicts, _ := s.m.pg.LatestRetestVerdicts(ids)
+			for _, f := range fs {
+				d := findingFromDB(f, assets)
+				d.RetestVerdict = verdicts[f.ID]
+				out = append(out, d)
 			}
 			writeJSON(w, 200, out)
 			return
@@ -1979,8 +1990,15 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		assets := s.resolveFindingAssets(fs)
 		out := make([]FindingDTO, 0, len(fs))
+		ids := make([]int64, 0, len(fs))
 		for _, f := range fs {
-			out = append(out, findingFromDB(f, assets))
+			ids = append(ids, f.ID)
+		}
+		verdicts, _ := s.m.pg.LatestRetestVerdicts(ids)
+		for _, f := range fs {
+			d := findingFromDB(f, assets)
+			d.RetestVerdict = verdicts[f.ID]
+			out = append(out, d)
 		}
 		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit})
 		return
@@ -1999,6 +2017,15 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 	meta, err := s.m.pg.FindingMetaByNodeID(tid)
 	if err != nil {
 		log.Printf("[findings] task=%s meta: %v", t.ID, err)
+	}
+	// 复测结论并进节点元信息：任务 Tab 的徽标据此显示「复测已复现/已修复」。
+	if states, serr := s.m.pg.RetestStatesByTask(tid); serr == nil {
+		for nodeID, m := range meta {
+			if st, ok := states[m.ID]; ok {
+				m.RetestVerdict = st.Verdict
+				meta[nodeID] = m
+			}
+		}
 	}
 	var aidSet []int64
 	for _, m := range meta {
@@ -2027,6 +2054,14 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		sourceMeta, metaErr := s.m.pg.FindingMetaByNodeID(source.Task.TaskID)
 		if metaErr != nil {
 			log.Printf("[findings] source_task=%d meta: %v", source.Task.TaskID, metaErr)
+		}
+		if states, serr := s.m.pg.RetestStatesByTask(source.Task.TaskID); serr == nil {
+			for nodeID, m := range sourceMeta {
+				if st, ok := states[m.ID]; ok {
+					m.RetestVerdict = st.Verdict
+					sourceMeta[nodeID] = m
+				}
+			}
 		}
 		var sourceAssetIDs []int64
 		for _, item := range sourceMeta {
@@ -2116,6 +2151,15 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
 	dto := findingFromDB(f, assets)
+	// 最近一次复测结论（新→旧）：详情页据此显示「复测已复现/已修复」。
+	if retests, rerr := s.m.pg.ListFindingRetests(f.ID); rerr == nil {
+		for _, rt := range retests {
+			if rt.Verdict != "" {
+				dto.RetestVerdict = rt.Verdict
+				break
+			}
+		}
+	}
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {
@@ -2220,7 +2264,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 500, "PoC 证据包生成失败，请查看服务端日志")
 				return
 			}
-		} else if err := buildFindingsEvidenceZip(path, fs, stage, now, redact); err != nil {
+		} else if err := buildFindingsEvidenceZip(path, fs, stage, now, redact, s.reportRetests(fs)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -3472,7 +3516,9 @@ func (s *Server) settingsPayload() map[string]any {
 		"task_budget_tokens":   tb.Tokens,
 		"task_budget_warn_pct": tb.WarnPct,
 		// 证据逐字回验（v0.4.29）：off|warn|block，默认 warn。
-		"finding_evidence_verify":     evidenceVerifyModeFromPG(s.m.pg).String(),
+		"finding_evidence_verify": evidenceVerifyModeFromPG(s.m.pg).String(),
+		// 证据复核：手动重放已绑定流量比对目标现状，默认关（不自动发请求）。
+		"evidence_replay_enabled":     s.m.pg.GetBool(settingEvidenceReplay, false),
 		"tool_output_injection_guard": injectionGuardFromPG(s.m.pg),
 		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
 		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
@@ -3602,6 +3648,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 证据逐字回验（v0.4.29）：off|warn|block；工具输出注入告警开关。
 		EvidenceVerify *string `json:"finding_evidence_verify"`
 		InjectionGuard *bool   `json:"tool_output_injection_guard"`
+		// 证据复核（C5）：开启后允许手动重放已绑定流量比对目标现状；默认关。
+		EvidenceReplay *bool `json:"evidence_replay_enabled"`
 		// LLM 轮询(故障转移)开关 + 「绑定配置失败也兜底回轮询链」开关。两者都需要
 		// 重建 provider 链才生效，走下面的 changed → applyLLM 路径。
 		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
@@ -3942,6 +3990,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InjectionGuard != nil {
 		if err := s.m.pg.SetBool(settingInjectionGuard, *req.InjectionGuard); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.EvidenceReplay != nil {
+		if err := s.m.pg.SetBool(settingEvidenceReplay, *req.EvidenceReplay); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

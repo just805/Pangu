@@ -4,19 +4,20 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon, ScanSearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { EvidenceView, evidenceOneLine } from "@/components/evidence-view";
 import { StatusBadge } from "@/components/status-badge";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
-import type { Finding, FindingStatus } from "@/lib/types";
+import type { EvidenceVerifyResult, Finding, FindingStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type FindingSortField = "time";
@@ -79,6 +80,17 @@ function Row({
           </div>
         </button>
         <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0">
+        {f.evidence_status && (
+          <StatusBadge
+            domain="evidence"
+            value={f.evidence_status}
+            dot
+            title="证据分级：已证实=有 proof/verification 级流量证据；待复核/未验证需人工复核"
+          />
+        )}
+        {f.retest_verdict && (
+          <StatusBadge domain="retest" value={f.retest_verdict} dot title="最近一次复测的结论" />
+        )}
         <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
         {f.assets && f.assets.length > 0 && (
           <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
@@ -172,6 +184,43 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     "time",
     "desc",
   );
+  // 证据复核（C5）：开关状态来自全局设置；关闭时按钮置灰并提示去设置开启。
+  const [verifyEnabled, setVerifyEnabled] = React.useState<boolean | null>(null);
+  const [verifying, setVerifying] = React.useState(false);
+  const [verifyResult, setVerifyResult] = React.useState<EvidenceVerifyResult | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    api
+      .settings()
+      .then((s) => {
+        if (active) setVerifyEnabled(!!s.evidence_replay_enabled);
+      })
+      .catch(() => {
+        if (active) setVerifyEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const runVerify = React.useCallback(async () => {
+    setVerifying(true);
+    try {
+      const res = await api.verifyTaskEvidence(taskId);
+      setVerifyResult(res);
+      const s = res.summary ?? {};
+      toast.success(
+        `证据复核完成：复现 ${s.reproduced ?? 0} · 疑似修复 ${s.fixed ?? 0} · 无法确认 ${s.inconclusive ?? 0} · 跳过 ${s.skipped ?? 0}`,
+      );
+      // 复核结论落进复测记录，徽标随之变化，刷新一次列表。
+      api.findings(taskId).then(setFindings).catch(() => undefined);
+    } catch (e) {
+      toast.error(`证据复核失败：${(e as Error).message}`);
+    } finally {
+      setVerifying(false);
+    }
+  }, [taskId]);
 
   React.useEffect(() => {
     let active = true;
@@ -245,6 +294,58 @@ export function FindingsTab({ taskId }: { taskId: string }) {
   return (
     <Card className="overflow-hidden py-0">
       <CardContent className="px-0">
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-4 py-2">
+          <span className="min-w-0 flex-1 text-muted-foreground text-xs">
+            证据复核：重放 critical/high 的已绑定流量，比对目标当前响应；不会修改漏洞状态。
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void runVerify()}
+            disabled={!verifyEnabled || verifying}
+            title={
+              verifyEnabled
+                ? "重放已绑定流量做一次证据复核"
+                : "证据复核未开启：请到 系统设置 → 证据复核 开启"
+            }
+          >
+            <ScanSearchIcon data-icon="inline-start" className="size-3.5" />
+            {verifying ? "复核中…" : "证据复核"}
+          </Button>
+        </div>
+        {verifyResult ? (
+          <div className="border-b bg-muted/10 px-4 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground text-xs">
+                复核结果 · {verifyResult.items.length} 条
+              </span>
+              <button
+                type="button"
+                className="text-muted-foreground text-xs hover:text-foreground"
+                onClick={() => setVerifyResult(null)}
+              >
+                收起
+              </button>
+            </div>
+            <ul className="mt-2 space-y-1.5">
+              {verifyResult.items.map((it) => (
+                <li key={`verify-${it.finding_id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                  {it.verdict === "skipped" ? (
+                    <Badge variant="outline">已跳过</Badge>
+                  ) : (
+                    <StatusBadge domain="retest" value={it.verdict} dot />
+                  )}
+                  <span className="min-w-0 truncate font-medium" title={it.name || it.vulnclass}>
+                    {evidenceOneLine(it.name || it.vulnclass || `发现 #${it.finding_id}`)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground" title={it.reason}>
+                    {it.reason}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div className="flex items-center border-b px-4 py-2 text-muted-foreground text-xs">
           <span className="min-w-0 flex-1">漏洞</span>
           <button

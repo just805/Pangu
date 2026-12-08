@@ -196,6 +196,11 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if w = req("GET", fmt.Sprintf("%s/%d/body?side=response&download=1", base, first), ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), body) {
 		t.Fatal("download after original removal failed")
 	}
+	// 证据状态徽标：绑定 proof 级流量后，finding 详情的 DTO 必须给出 verified。
+	if w = req("GET", fmt.Sprintf("/api/exploration/findings/%d", f.FindingID), ""); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"evidence_status":"verified"`) {
+		t.Fatalf("evidence_status after proof binding: %d %s", w.Code, w.Body)
+	}
 	// IDs belong to the requested finding; cross-finding detail cannot be read.
 	finding, err := s.m.pg.GetFinding(f.FindingID)
 	if err != nil {

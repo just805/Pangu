@@ -22,9 +22,10 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
-import { usePageVisible } from "@/hooks/use-polling";
+import { usePollInterval } from "@/hooks/use-polling";
 import { useSharedTaskList } from "@/hooks/use-task-list";
 import { api } from "@/lib/api";
+import { fmtTokens } from "@/lib/format";
 import type {
   Activity,
   Agent,
@@ -64,12 +65,6 @@ function fmtRel(ts?: string | number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h 前`;
   return `${Math.floor(h / 24)}d 前`;
-}
-
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
 }
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -133,7 +128,6 @@ function SectionTitle({
 // ── page ─────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
-  const pageVisible = usePageVisible();
   // 任务列表来自共享 store（hooks/use-task-list.ts，10s 轮询、签名去重）——
   // 此前这里与 tasks 页各自 setInterval 拉全量列表，是同一数据的两套独立轮询。
   const tasks = useSharedTaskList();
@@ -158,91 +152,49 @@ export default function DashboardPage() {
   const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
 
   // The remaining fast sources stay batched so one poll causes a single render.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [findingsPage, fstats, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
-          api.findingsPage({ page: 1, pageSize: 8, sort: "time" }),
-          api.findingStats(),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-        ]);
-        if (!alive) return;
-        setFindings(findingsPage.items);
-        setFindingStatsData(fstats);
-        setStats(stats);
-        setSettings(settings);
-        setPending(pending);
-        setActivity(activity.items);
-        setTokens(tokens.total ?? null);
-        setConvTokens(conversationTokens);
-      } catch {
-        // Preserve stale data and retry on the next interval.
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    if (!pageVisible) {
-      return () => {
-        alive = false;
-      };
-    }
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [pageVisible]);
+  // usePollInterval：页面隐藏时暂停、失败按 2× 退避（上限 8×），恢复可见立即补一轮。
+  usePollInterval(async () => {
+    const [findingsPage, fstats, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
+      api.findingsPage({ page: 1, pageSize: 8, sort: "time" }),
+      api.findingStats(),
+      api.stats(),
+      api.settings(),
+      api.interceptPending(),
+      api.activity(undefined, { limit: 30 }),
+      api.tokenStats(),
+      api.conversationTokens(),
+    ]);
+    setFindings(findingsPage.items);
+    setFindingStatsData(fstats);
+    setStats(stats);
+    setSettings(settings);
+    setPending(pending);
+    setActivity(activity.items);
+    setTokens(tokens.total ?? null);
+    setConvTokens(conversationTokens);
+  }, 5000);
 
   // slow poll: traffic, assets, system-static (every 15s)
-  React.useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
-        if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-        setUsageStats(usage);
-      } catch {
-        /* transient errors */
-      }
-    };
-    void load();
-    if (!pageVisible) {
-      return () => {
-        alive = false;
-      };
-    }
-    const t = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [pageVisible]);
+  usePollInterval(async () => {
+    const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+      api.traffic(0, 50),
+      api.assetCounts(),
+      api.agents(),
+      api.mcpServers(),
+      api.skills(),
+      api.tools(),
+      api.llmProfiles(),
+      api.usageStats(365),
+    ]);
+    setTraffic(traf.exchanges ?? []);
+    setAssetCounts(counts ?? {});
+    setAgents(agentList);
+    setMcpServers(mcpList);
+    setSkills(skillList);
+    setTools(toolList);
+    setLLMProfiles(profileList);
+    setUsageStats(usage);
+  }, 15000);
 
   // ── derived ───────────────────────────────────────────────────────────────
 
@@ -527,6 +479,14 @@ export default function DashboardPage() {
             <span className="text-red-400">高危 {findingsBySev.high}</span>
             <span className="text-amber-400">中危 {findingsBySev.medium}</span>
             <span className="text-slate-400">低危 {findingsBySev.low}</span>
+            {(findingStatsData?.total ?? 0) > 0 && (
+              <>
+                <span className="text-muted-foreground">证据</span>
+                <span className="text-emerald-500">已证实 {findingStatsData?.verified ?? 0}</span>
+                <span className="text-amber-500">待复核 {findingStatsData?.needs_review ?? 0}</span>
+                <span className="text-red-500">未验证 {findingStatsData?.unverified ?? 0}</span>
+              </>
+            )}
           </CardContent>
         </Card>
 
@@ -931,6 +891,13 @@ export default function DashboardPage() {
                       <span className="font-semibold text-[11px]">{f.vulnclass}</span>
                       {f.task_description && (
                         <span className="truncate text-[10px] text-muted-foreground">{f.task_description}</span>
+                      )}
+                      {f.evidence_status && (
+                        <StatusBadge
+                          domain="evidence"
+                          value={f.evidence_status}
+                          className="px-1.5 py-0 text-[10px]"
+                        />
                       )}
                     </div>
                     <div className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground leading-snug">
