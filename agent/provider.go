@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/transcript"
@@ -150,16 +149,6 @@ func (c Config) CompactionWindow() int {
 		k = maxWindowK
 	}
 	return k * 1000
-}
-
-// compactionConfig builds the agent-core compaction config for a context window
-// in tokens. agentcore.NewSession wires the summarizer (same provider) when this
-// is set on Options.Compaction.
-func compactionConfig(windowTokens int) *compaction.Config {
-	if windowTokens <= 0 {
-		windowTokens = defaultWindowK * 1000
-	}
-	return &compaction.Config{ContextWindow: windowTokens}
 }
 
 // FromEnv resolves the LLM provider config:

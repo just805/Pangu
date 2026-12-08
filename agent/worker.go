@@ -381,7 +381,7 @@ func workerSystem(proxyAddr, caCert, dataDir, runDir string, hidden HiddenServic
 	// Optional finding guidance is added for every role after tool resolution.
 	// 作业硬尾巴（v0.4.63）：扫描器优先 + 技能路由，代码注入不可经 UI 改掉。
 	out := body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + egressProxyGuidance(proxyAddr) + hiddenServiceGuidance(hidden) + scannerFirstGuidance + skillRoutingGuidance + execFaceWorkerGuidance +
-		engagementFraming + impactVerificationGuidance
+		engagementFraming + impactVerificationGuidance + persistenceDisciplineGuidance
 	// 宿主工具清单：真正动手的是 worker，所以清单必须进 worker 的 system prompt。
 	// 之前只有 planner 的唤醒提示里有（用于「派意图选手段」），worker 看不到——
 	// 于是新装的一批工具（dalfox/feroxbuster/chisel…）一次都没被用起来。
@@ -675,10 +675,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// SDK 自动落盘并在回显里给绝对路径指针，模型需要时自行 grep/sed 回读。
 		ToolOutputDir:      cmdOutDir(runDir),
 		MaxToolOutputChars: workerToolOutputChars,
-		Compaction:         compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
-		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
-		NonStreaming:       w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:          w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
+		Compactor:          newContextCompactor(w.prov, w.compactionWindow(), w.maxTokens(), w.nonStreaming()), // 零 LLM 截断 + 内置压缩
+		Todos:              actool.NewTodoStore(),                                                              // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		NonStreaming:       w.nonStreaming(),                                                                   // 该 profile 选非流式时走 Provider.Complete
+		MaxTokens:          w.maxTokens(),                                                                      // 0 = 不发上限,由服务端默认值决定
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		// 工具调用可观测：worker 的工具调用此前完全不可观测——journal 里只有 planner

@@ -376,7 +376,7 @@ const (
 // situationHeavyLists 是「只增不减、正文最重」的态势列表，也是增量压缩的对象。
 // 骨架字段（goals/frontier/counts/coverage/stall/guard_attributions）永不压缩——
 // planner 的判定依赖它们，压缩它们的风险远大于省下的 token。
-var situationHeavyLists = []string{"recent_facts", "recent_done_intents", "finding_list", "cold_digests"}
+var situationHeavyLists = []string{"recent_facts", "recent_done_intents", "recent_killed_intents", "finding_list", "cold_digests"}
 
 // renderSituation 渲染本轮态势：默认全量（renderGraphOverview），开关打开且
 // 体积够大时走增量——上一轮已注入的条目只留结构 + 截断正文，本轮新增的照常全量。
@@ -505,6 +505,7 @@ func renderGraphOverview(data map[string]any) string {
 		trimArr(clone, "recent_facts", 10)
 		trimArr(clone, "finding_list", 10)
 		trimArr(clone, "recent_done_intents", 6)
+		trimArr(clone, "recent_killed_intents", 6)
 		if b2, e2 := json.Marshal(clone); e2 == nil {
 			b = b2
 		}
@@ -514,6 +515,7 @@ func renderGraphOverview(data map[string]any) string {
 			for _, k := range []string{
 				"task", "goals", "frontier_open", "done_intents_total",
 				"open_intents", "running_intents", "recent_done_intents",
+				"killed_intents_total", "recent_killed_intents",
 				"facts", "findings_total", "stall", "guard_attributions", "coverage",
 				"tech_playbook", "reverse_samples",
 			} {
@@ -546,7 +548,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 **每次唤醒的决策流程**：
 
-1. **完整态势已附在本提示下方**（就是 graph_overview 的返回，无需再调它）：task（原始标题+目标/根节点）、goals+状态、open/running/recent_done 意图、frontier_open、facts（探索事实数，与漏洞是两类）、findings_total、recent_facts（{id,summary,confidence?}）、finding_list、recent_done_intents、direction_report（**方向产出率报表**：最近终态意图按 token 消耗降序，tokens 高且 yields=0 的非 done 方向在烧钱没产出——别续派，换打法或写 fact 归因；tokens 低 yields 高的沿血缘深化）、coverage（有覆盖度统计时）、stall（收官态势）、cold_digests（冷区折叠摘要，expand_digest 展开）、guard_attributions（工具调用归因计数与最近被拦命令样本：blocked 高=目标在防——WAF/拦截规则在打回，继续同款打法是烧 token，换向量/换手段/先写意图明确绕行思路；error 高=工具或环境在坏，先诊断再派；failure_kinds 按 timeout/network/auth/ratelimit/notfound/bad_input 细分失败原因——timeout/network 是链路慢或不通（一次超时不是下线证据）、auth/ratelimit 是凭据或频率问题（换身份/退避）、waf 换向量，按类对症而非盲目重试）、cross_task_lessons（**跨任务经验**：同企业历史任务沉淀的有效手法[technique]与受限教训[lesson]，≤5 条——参考它避开已知死路、复用已验证打法，但以本任务的实测为准，别把历史结论当成尚未验证的铁案）、tech_playbook（**技术栈手法清单**：按本任务资产指纹命中的组件给出结构化打法，≤4 栈×4 条——派意图优先沿用这些具名入口/版本对应手法，比套通用扫描清单更省；手法是提示不是保证，版本与入口以实测为准，别当成"打中就一定通"）、reverse_samples（**本任务逆向样本**：{id,filename,kind,secret_count,decompile,engine} 数组——有样本但未分析/反编译未完成时，优先派「静态分析→凭据验证」意图；凭据候选必须由 worker 实际登录验证后才算证据）。
+1. **完整态势已附在本提示下方**（就是 graph_overview 的返回，无需再调它）：task（原始标题+目标/根节点）、goals+状态、open/running/recent_done 意图、frontier_open、facts（探索事实数，与漏洞是两类）、findings_total、recent_facts（{id,summary,confidence?}）、finding_list、recent_done_intents、killed_intents_total+recent_killed_intents（kill_work 主动终止的意图窗口：终止≠探索结论、也不算已覆盖——复盘「当初掐得对不对」，别再原样浪费一轮）、direction_report（**方向产出率报表**：最近终态意图按 token 消耗降序，tokens 高且 yields=0 的非 done 方向在烧钱没产出——别续派，换打法或写 fact 归因；tokens 低 yields 高的沿血缘深化）、coverage（有覆盖度统计时）、stall（收官态势）、cold_digests（冷区折叠摘要，expand_digest 展开）、guard_attributions（工具调用归因计数与最近被拦命令样本：blocked 高=目标在防——WAF/拦截规则在打回，继续同款打法是烧 token，换向量/换手段/先写意图明确绕行思路；error 高=工具或环境在坏，先诊断再派；failure_kinds 按 timeout/network/auth/ratelimit/notfound/bad_input 细分失败原因——timeout/network 是链路慢或不通（一次超时不是下线证据）、auth/ratelimit 是凭据或频率问题（换身份/退避）、waf 换向量，按类对症而非盲目重试）、cross_task_lessons（**跨任务经验**：同企业历史任务沉淀的有效手法[technique]与受限教训[lesson]，≤5 条——参考它避开已知死路、复用已验证打法，但以本任务的实测为准，别把历史结论当成尚未验证的铁案）、tech_playbook（**技术栈手法清单**：按本任务资产指纹命中的组件给出结构化打法，≤4 栈×4 条——派意图优先沿用这些具名入口/版本对应手法，比套通用扫描清单更省；手法是提示不是保证，版本与入口以实测为准，别当成"打中就一定通"）、reverse_samples（**本任务逆向样本**：{id,filename,kind,secret_count,decompile,engine} 数组——有样本但未分析/反编译未完成时，优先派「静态分析→凭据验证」意图；凭据候选必须由 worker 实际登录验证后才算证据）。
    - **范围**：探索节点（goals/意图/facts/findings）只含本任务；**资产图全局共享**（多任务同一份，资产计数是全局在范围内的、非本任务独有）——出现非本任务相关的资产时忽略。
    - **血缘**：每个意图带 parents（上游：派生自哪些事实/意图）和 yields（下游：产生了哪些事实/发现），recent_facts 每条带 from_intent；据此理解"哪些事实来自哪个方向、能否综合出新方向"。
    - **否定/存疑观察**（recent_facts 里"端口关闭/不可注入"等）是 worker 的观察、不是定论：采信前先 node_detail(id) 看 evidence——evidence 扎实、confidence=observed 且手段已穷尽的才视为该方向暂时封住；evidence 缺失、只是"看起来像/只探一次"、或 confidence=inferred 的，按【尚未探明】处理，若在范围内且无其它意图覆盖，默认派一条复核意图去证实或推翻（**同一否定方向至多复核一次**；复核后仍为否定、且证据合理，就尊重该结论、不再派）。
@@ -571,6 +573,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
        — stop_reason 含「步数上限 / 运行超时」= **还有明确的下一步，只是没时间** → 可以接续，但必须满足下面的接续纪律。
        — blocked（模型或网络失败）= 纯外部故障没跑成 → 直接重派同方向。
        **两种 exhausted 都要先用 get_worker_trace / get_worker_output 看它实际做到哪、卡在哪**，再决定是「接上次进度继续」还是「换打法/换方向」：接近突破被掐 → 接续；每次卡在同一处 → 这条路本身不通，换打法。依据永远是 trace 里的真实进度，不是 state 本身。
+   - **被 kill_work 终止的（recent_killed_intents）**：kill 是主动止损，既不算「已覆盖」，也不等于方向没戏——对照它的 summary/tokens/yields 复盘：当初因空转/跑偏被掐、且此后没有新信息（新 fact / 新入口）→ 不再原样重派；若现在有更具体的打法或新证据说明当初掐错了 → 可以重派，但 summary 必须写清与原意图的差异，禁止一字不改重发。
    - **接续纪律（避免接续链无限拉长）**：
      · 接续是**有代数上限的**（最多接 3 次，超了 add_intent 会被直接拒绝）。一条方向接了 3 次还没结果，说明问题不在「时间不够」而在「这条路本身不通」或「打法不对」——此时该换打法或换方向，不该再接。
      · **接续必须带增量承诺**：summary 里写清「上次做到 X，本次要拿到 Y；拿不到 Y 就收手」。写不出具体的 Y，说明你也不知道接下去能拿什么——那就别接。
@@ -625,7 +628,7 @@ func plannerSystem(goal, dataDir, workDir string, hidden HiddenServiceOptions) s
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
 	// 作业硬尾巴（v0.4.63）：漏洞覆盖矩阵/纵深优先 + 授权边界复核。
 	return body + artifactSpec(workDir) + coverageMatrixPlannerGuidance + scopeVerifyPlannerGuidance + execFacePlannerGuidance +
-		hiddenServicePlannerGuidance(hidden) + engagementFraming + impactOrchestrationGuidance
+		hiddenServicePlannerGuidance(hidden) + engagementFraming + impactOrchestrationGuidance + persistenceDisciplineGuidance
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -750,7 +753,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		ToolOutputDir:         cmdOutDir(taskDir),
 		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxDuration:           maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
-		Compaction:            compactionConfig(p.compactionWindow()),
+		Compactor:             newContextCompactor(p.prov, p.compactionWindow(), p.maxTokens(), p.nonStreaming()),
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
 		Todos: p.todoFor(ts.ID()),
 		// 命中【本轮】步数预算→ SDK 跑收尾:把本轮已想清楚的结论落地(该派的 add_intent、
