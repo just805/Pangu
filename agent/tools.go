@@ -566,7 +566,7 @@ func jsonResult(v any) (actool.Result, error) {
 
 func (t *ToolSet) graphOverview() actool.CoreTool {
 	return t.readExpTool("graph_overview",
-		"(探索链路图)探索态势蒸馏摘要：资产计数、无接口的站点、frontier、发现、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
+		"(探索链路图)探索态势蒸馏摘要：资产计数、无接口的站点、frontier、发现、killed(被 kill_work 主动终止的意图窗口，供止损复盘)、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			return jsonResult(t.graphOverviewData())
@@ -643,10 +643,10 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		tokens[it.IntentID] = it.InputTokens + it.OutputTokens
 	}
 	const openIntentsCap = 30
-	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC —— 优先级最高的前 N 条；真实总数见 frontier_open
+	fr, _ := t.ts.Frontier(openIntentsCap) // 有效优先级（priority + 老化加成）DESC, id ASC —— 前 N 条；真实总数见 frontier_open
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf, tokens)
 	all, _ := t.ts.ListByKind(db.KindIntent, 300)
-	var running, recentDone []*db.Node
+	var running, recentDone, killed []*db.Node
 	for _, n := range all {
 		switch n.State {
 		case "running":
@@ -656,6 +656,15 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
 			}
 			recentDone = append(recentDone, n) // 最新在前（all 按 id 降序）；折叠的已剔除，输出时截最新 N
+		case "stopped":
+			// N10：kill_work 主动止损的意图不进 recent_done（它不是探索结论），
+			// 但整窗消失会让「止损复盘」失据——单独收集，给计数 + 小窗口。
+			if n.BlockedReason == db.IntentStopKilled {
+				if hidden(n.ID) {
+					continue // 已折进 cold_digest 的仍走 expand_digest，不重复展示
+				}
+				killed = append(killed, n)
+			}
 		}
 	}
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf, tokens)
@@ -750,6 +759,20 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	const recentDoneHighValue = 6
 	recentDone = selectIntentsByValue(recentDone, recentDoneCap, recentDoneHighValue, yieldsOf, tokens)
 	out["recent_done_intents"] = compactIntents(recentDone, parentsOf, yieldsOf, tokens)
+	// killed_intents_total / recent_killed_intents（N10）：kill_work 的止损记录。
+	// killed 不计入 done（那是主动终止，不是探索结论），但完全不给窗口会让「这条
+	// 方向被我先掐了，掐得对不对」无从复盘。总数走 SQL 计数（all 只有最新 300 条），
+	// 窗口只给最新一小撮，保持态势体积可控。
+	if kt, err := t.ts.CountKilledIntents(); err == nil {
+		out["killed_intents_total"] = kt
+	}
+	const recentKilledCap = 10
+	if len(killed) > recentKilledCap {
+		killed = killed[:recentKilledCap]
+	}
+	if len(killed) > 0 {
+		out["recent_killed_intents"] = compactIntents(killed, parentsOf, yieldsOf, tokens)
+	}
 	// 收官态势(边际收益):最近 N 轮规划后,全任务有没有新的 fact/finding 产出。
 	// 连续 ≥3 轮零新产出且 frontier 空 → 提示用 goal_met 收官(预算保护:
 	// 这时候继续派大概率烧 token 无产出)。程序算好放在这里,planner 不用自己数。
@@ -3212,6 +3235,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.addFinding(),
 		// list_companies：查看企业列表 + scope + 资产数（拿 company_id / 理解归属范围）。
 		t.listCompanies(),
+		// 保持项清除清单（P0）：规划时确认遗留持久化，避免带着未清除项收尾。
+		t.listPersistence(),
+		// AD 图谱入库（P0）：解析 BloodHound 输出，把授权域计算机与关系并入图谱。
+		t.ingestBloodHound(),
 		// list_assets：规划时按 DSL 检索全资产库（配合 list_untested_assets 的"范围内未测"视角，
 		// 补上"按域名/指纹/端口/状态码等条件在整库里查"的能力）。
 		t.listAssets(),

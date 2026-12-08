@@ -1033,6 +1033,21 @@ WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhaus
 	return n, err
 }
 
+// CountKilledIntents counts intents the planner terminated via kill_work
+// (state='stopped', blocked_reason='killed').
+//
+// stopped 不进 recent_done_intents——它不是探索结论，是主动止损；但整窗消失会让
+// 「kill_work 止损复盘」失据：kill 用多了会掐掉本可推进的方向，用少了又在空转方向
+// 烧 token。因此单独给计数/窗口（graph_overview 的 killed_intents_total /
+// recent_killed_intents），与 done 系列平行命名，语义同样是「看到的是 N/总数」。
+func (s *ExplorationStore) CountKilledIntents() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='stopped' AND blocked_reason=$2`,
+		s.expID, IntentStopKilled).Scan(&n)
+	return n, err
+}
+
 // CountOpenIntents counts this exploration's open intents — graph_overview's
 // frontier_open, so the planner knows open_intents (capped at the top-N by
 // priority) is a truncated view and there may be more claimable work.
@@ -1411,13 +1426,21 @@ func (s *ExplorationStore) FindingIntentsTerminal() (map[int64]int64, error) {
 }
 
 // Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
+//
+// 老化（N9）：纯 priority DESC 排序下，planner 持续派发的新高优意图会永久压住
+// 久等意图（frontier 只取前 limit 条，老意图根本进不来）。这里给 priority 叠加
+// 一个随时间增长的「老化加成」：每等 10 分钟 +1，最多 +10。效果是最久等的意图
+// 最终能追平甚至反超新派意图，保证不被无限期饿死；同等有效优先级仍按 id ASC
+// 先进先出。加成只读 created_at 与 NOW()，不写库，也不改 priority 本身。
 func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND state='open'
-ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
+ORDER BY GREATEST(LEAST(priority + FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at)) / 600)::int, priority + 10),
+                  priority) DESC,
+         id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
 	}
