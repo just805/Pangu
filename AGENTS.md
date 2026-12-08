@@ -55,7 +55,7 @@ PANGU_SKIP_FRONTEND=1 PANGU_SKIP_NPM_CI=1 PANGU_COMPRESS=0 PANGU_PACKAGE=0 \
 ## 3. 发版流程（tag → CI → Release）
 
 1. `CHANGELOG.md` 补节（**编辑前确认锚点存在**——历史上 str.replace 锚点失配静默吞过整节）。
-2. commit → push main → `git tag v0.1.x` → push tag → GitHub Actions 自动出 5 平台 zip + SHA256SUMS + Docker + Release。
+2. commit → push main → `git tag v0.1.x` → push tag → GitHub Actions 自动出 4 平台 zip（darwin/arm64、darwin/amd64、linux/amd64、linux/arm64）+ SHA256SUMS + Docker + Release。
    **版本号现行为 v0.1.x 序列**（2026-11-18 起从 v0.4.80 重排为 v0.1.0）；`docs/` 与
    CHANGELOG 旧节里的 v0.3.x / v0.4.x 是旧编号，新版本号一律在最新 tag 上递增。
 3. CI 门禁与本地等价：`go build ./...`、`go test -p 1`（真 PG）、前端 tsc + `NEXT_EXPORT=1 next build`。
