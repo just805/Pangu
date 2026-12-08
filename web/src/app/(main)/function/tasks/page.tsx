@@ -122,6 +122,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { usePageVisible } from "@/hooks/use-polling";
 import { patchSharedTask, refreshTaskList, useSharedTaskList } from "@/hooks/use-task-list";
 import { api } from "@/lib/api";
+import { fmtBytes, fmtTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -139,13 +140,6 @@ import type {
   TaskStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-// fmtBytes renders a human file size for the upload manifest.
-function fmtBytes(n: number): string {
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
-  return `${n} B`;
-}
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
 // description, so re-uploads append under the same block instead of adding a new header.
@@ -165,13 +159,6 @@ function appendUploads(desc: string, atts: ChatAttachment[]): string {
 
 // 任务列表轮询节奏见 hooks/use-task-list.ts（POLL_MS=10s，tasks 页与 dashboard 共享）。
 const MAX_SOURCE_TASKS = 8;
-
-// fmtTokens renders a compact token count (1234 → 1.2k, 2_000_000 → 2M).
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-  return String(n);
-}
 
 // fmtDuration renders a run duration in seconds as a compact human string.
 function fmtDuration(sec: number): string {
@@ -1585,6 +1572,14 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
           <span className="text-muted-foreground">未命名</span>
         )}
       </Link>
+      {task.persistence_pending ? (
+        <span
+          className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400"
+          title={`${task.persistence_pending} 项保持项未清除/未验证`}
+        >
+          待清除 {task.persistence_pending}
+        </span>
+      ) : null}
       <Button
         type="button"
         variant="ghost"

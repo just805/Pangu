@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { usePollInterval } from "@/hooks/use-polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -50,6 +51,7 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { ReverseTab } from "./_tabs/reverse-tab";
+import { PersistenceTab } from "./_tabs/persistence-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 
 const TABS = [
@@ -58,6 +60,7 @@ const TABS = [
   { value: "graph", label: "探索链路" },
   { value: "chain", label: "攻击链" },
   { value: "reverse", label: "逆向分析" },
+  { value: "persistence", label: "持久化" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
   { value: "retests", label: "复测" },
@@ -242,26 +245,20 @@ function TaskDetailInner() {
   // 做成 state 后，任务轮询一旦确认缺失，另一个 effect 立即重建并停掉。
   const [taskMissing, setTaskMissing] = React.useState(false);
 
-  React.useEffect(() => {
-    if (taskMissing) return;
-    let alive = true;
-    const load = () => {
+  // 待审批数轮询走 usePollInterval（O10）：页面隐藏暂停、恢复可见补一轮。
+  usePollInterval(
+    () => {
+      if (taskMissing) return;
       api
         .interceptTask(id)
-        .then((rows) => {
-          if (alive) setInterceptPendingCount(rows.filter((r) => r.status === "pending").length);
-        })
+        .then((rows) => setInterceptPendingCount(rows.filter((r) => r.status === "pending").length))
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
         });
-    };
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [id, taskMissing]);
+    },
+    5000,
+    [id, taskMissing],
+  );
 
   const taskLoadInFlight = React.useRef<string | null>(null);
   const load = React.useCallback(() => {
@@ -301,11 +298,8 @@ function TaskDetailInner() {
         }
       });
   }, [id, taskMissing]);
-  React.useEffect(() => {
-    load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+  // 任务本体轮询走 usePollInterval（O10）：页面隐藏暂停、恢复可见补一轮。
+  usePollInterval(load, 5000, [load]);
 
   const [autopilot, setAutopilot] = React.useState(false);
   const [togglingAutopilot, setTogglingAutopilot] = React.useState(false);
@@ -504,6 +498,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="reverse" className="mt-0">
           <ReverseTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="persistence" className="mt-0">
+          <PersistenceTab taskId={id} />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />

@@ -21,6 +21,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format";
 import type { C2Config, ListenerSession, ListenerView } from "@/lib/types";
 
 const MODE_LABEL: Record<string, string> = {
@@ -28,12 +29,6 @@ const MODE_LABEL: Record<string, string> = {
   ssh: "SSH 中继托管",
   manual: "手工转发",
 };
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
 
 function fmtTime(iso: string): string {
   const d = new Date(iso);

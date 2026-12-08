@@ -9,7 +9,15 @@ const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // 避免父目录的 lockfile 影响根目录推断及资源路径生成。
-  turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
+  turbopack: {
+    root: fileURLToPath(new URL(".", import.meta.url)),
+    // 非 demo 构建把 mock handler 别名到空桩：api.ts 里的动态 import 在
+    // Turbopack 下仍会单独产出 chunk，只靠 MOCK=false 折叠不掉，必须替换模块
+    // 本身，242KB 的 demo 数据集才不会进入静态产物。
+    ...(isMock
+      ? {}
+      : { resolveAlias: { "@/lib/mock/handler": "./src/lib/mock/stub.ts" } }),
+  },
   reactCompiler: true,
   // 允许从局域网 IP 访问 dev 资源（HMR），按需增删。
   // dev 阶段放开任意 IPv4 来源访问 /_next/* 与 HMR（局域网 IP 变动也不受影响）。

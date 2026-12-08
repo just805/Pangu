@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format";
 import type { MonitorSchema, MonitorTask, SystemMonitor } from "@/lib/types";
 
 // 系统监测：回答「进程现在健康吗」，与仪表盘（测出了什么）分工。
@@ -24,18 +25,6 @@ function fmtUptime(sec: number): string {
   if (d > 0) return `${d} 天 ${h} 小时`;
   if (h > 0) return `${h} 小时 ${m} 分`;
   return `${m} 分`;
-}
-
-function fmtBytes(n?: number): string {
-  if (!n || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(i === 0 || v >= 10 ? 0 : 1)} ${units[i]}`;
 }
 
 function Metric({

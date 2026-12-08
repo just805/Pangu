@@ -46,6 +46,7 @@ import {
 } from "@/components/ui/select";
 import { cn, firstNonEmpty } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { fmtTokens } from "@/lib/format";
 import type { LLMRecordItem, LLMRecordDetail, LLMTask } from "@/lib/types";
 
 function fmtTime(ts: string) {
@@ -61,11 +62,6 @@ function fmtTime(ts: string) {
 function fmtLatency(ms: number) {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function fmtTokens(n: number) {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
 }
 
 function tryFormatJSON(s: string): string {

@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { usePollInterval } from "@/hooks/use-polling";
 import type { HostenvStatus, HostTool, InstallJob, ProxyCheckResult } from "@/lib/types";
 
 const TERMINAL_STATES = new Set(["done", "failed", "cancelled"]);
@@ -103,39 +104,37 @@ export default function HostEnvPage() {
   const installing = activeJobs.length > 0 || batchBusy;
 
   // 安装任务轮询：所有进行中的任务每 1.2s 并行拉一次；全部到终态后刷新体检。
-  const refreshedAllRef = React.useRef(true);
-  React.useEffect(() => {
-    if (activeJobs.length === 0) {
-      refreshedAllRef.current = true;
-      return;
-    }
-    const timer = setInterval(async () => {
-      const results = await Promise.allSettled(
-        activeJobs.map((j) => api.hostenvJob(j.id)),
-      );
-      let sawTerminal = false;
-      setJobsByTool((prev) => {
-        const next = { ...prev };
-        for (const r of results) {
-          if (r.status !== "fulfilled") continue; // 轮询失败不打断，下一轮再试
-          const j = r.value;
-          const before = next[j.tool_id];
-          if (!before || before.state === j.state) continue;
-          next[j.tool_id] = j;
-          if (TERMINAL_STATES.has(j.state)) {
-            sawTerminal = true;
-            if (j.state === "done") toast.success(`${j.tool_name} 安装完成`);
-            else if (j.state === "failed") toast.error(`${j.tool_name} 安装失败`);
-            else toast.info(`${j.tool_name} 安装已取消`);
-          }
+  // usePollInterval（O10）：页面隐藏暂停、失败退避；activeJobs/refresh 经 ref 读取，
+  // 避免每轮状态更新改变依赖、导致 effect 立即重跑形成紧循环。
+  const activeJobsRef = React.useRef(activeJobs);
+  activeJobsRef.current = activeJobs;
+  const refreshRef = React.useRef(refresh);
+  refreshRef.current = refresh;
+  usePollInterval(async () => {
+    const active = activeJobsRef.current;
+    if (active.length === 0) return;
+    const results = await Promise.allSettled(active.map((j) => api.hostenvJob(j.id)));
+    let sawTerminal = false;
+    setJobsByTool((prev) => {
+      const next = { ...prev };
+      for (const r of results) {
+        if (r.status !== "fulfilled") continue; // 轮询失败不打断，下一轮再试
+        const j = r.value;
+        const before = next[j.tool_id];
+        if (!before || before.state === j.state) continue;
+        next[j.tool_id] = j;
+        if (TERMINAL_STATES.has(j.state)) {
+          sawTerminal = true;
+          if (j.state === "done") toast.success(`${j.tool_name} 安装完成`);
+          else if (j.state === "failed") toast.error(`${j.tool_name} 安装失败`);
+          else toast.info(`${j.tool_name} 安装已取消`);
         }
-        return next;
-      });
-      // 有任务到终态就刷新一次体检（后续轮次里 refresh 会幂等地再对齐）。
-      if (sawTerminal) refresh();
-    }, 1200);
-    return () => clearInterval(timer);
-  }, [activeJobs, refresh]);
+      }
+      return next;
+    });
+    // 有任务到终态就刷新一次体检（后续轮次里 refresh 会幂等地再对齐）。
+    if (sawTerminal) refreshRef.current();
+  }, 1200);
 
   React.useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;

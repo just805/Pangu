@@ -25,6 +25,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { usePollInterval } from "@/hooks/use-polling";
 import { listenMedia } from "@/lib/media-query";
 import type {
   InterceptApprovalFilter,
@@ -715,14 +716,16 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const latestLoad = React.useRef(load);
   latestLoad.current = load;
 
-  React.useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    return () => {
+  // 5s 轮询走 usePollInterval（O10）：页面隐藏时暂停、恢复可见立即补一轮；
+  // 此前是裸 setInterval，后台标签页也按固定节奏请求。
+  usePollInterval(load, 5000, [load]);
+  // 卸载时作废在途响应，旧响应不得回填已销毁的表格状态。
+  React.useEffect(
+    () => () => {
       request.current++;
-      clearInterval(timer);
-    };
-  }, [load]);
+    },
+    [],
+  );
 
   const changePageSize = (next: number) => {
     setPageSize(next);
