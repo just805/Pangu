@@ -2,6 +2,37 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.1.47] - 2026-12-08
+
+### 新增（证据分级与手动复核）
+- **证据分级**：漏洞证据按已录制流量与实际响应比对，标注 `verified` / `needs_review` / `unverified`；列表、详情与导出侧展示分级徽标。
+- **手动证据复核**：新增 `POST /api/tasks/{id}/evidence/verify`，按漏洞重放已录制请求并记录比对结论（写入 `finding_retests`），**不修改漏洞状态**；开关 `evidence_replay_enabled` 默认关闭，沿用 `scope_guard` 授权范围校验。
+
+### 新增（保持项清除清单）
+- **登记—清除—复核闭环**：新增 `register_persistence` / `update_persistence_status` / `list_persistence` 工具与保持项台账；任务收尾前对未清除项做门禁拦截，报告新增「保持项」章节。
+- **拦截规则 seed v6**：计划任务 / 服务 / 自启项与 SSH 公钥追加改为人工确认；放行后必须登记保持项并在收尾前清除复核，平台不自动删除目标侧改动。
+
+### 新增（代码资产）
+- 代码资产入库与扫描：`code_asset_register` / `code_scan_plan` / `code_scan_ingest` / `code_asset_context`，以 `last_scan_commit` 作为增量扫描基线；前端新增只读代码资产浏览页。
+
+### 新增（AD 图谱与报告章节）
+- **BloodHound 输出入库**：`ingest_bloodhound` 解析用户、计算机、组成员、会话与 ACL 边并写入资产图。
+- **报告章节**：新增 AD 攻击路径与保持项章节，章节编号整体重排；报告模板 seed 支持按章节开关（默认全开）。
+
+### 优化（Agent 上下文裁剪）
+- 上下文压缩由 LLM 摘要改为零 LLM 的确定性截断 + 内置压缩，chat / mainagent / planner / worker 统一走 Compactor，降低 token 开销与首字延迟。
+
+### 优化（调度与前端）
+- `kill_work` 终止的意图纳入复盘窗口，图谱概览新增 killed 维度；Frontier 增加老化，避免低优先意图长期饿死。
+- 前端轮询统一 `usePollInterval` 并支持退避；`fmtTokens` / `fmtBytes` 下沉共享；mock 构建瘦身；新增待清除与复测徽标。
+
+### 修复
+- 修复 CI 增量 lint 棘轮暴露的存量错误（空串回退统一 `firstNonEmpty`、悬浮 Promise、循环内赋值、依赖缺失），前端门禁恢复绿。
+- 修复 cyberspace bootstrap 用例的数据竞态（测试写入未持 `lifecycleMu`）。
+
+### 验证
+- 全量后端测试（全新 PostgreSQL 库，`go test -p 1 ./... -count=1`）与 race 门禁包通过；前端 `tsc --noEmit` 与 `NEXT_EXPORT=1 next build`（42 页）通过。
+
 ## [0.1.46] - 2026-12-06
 
 ### 修复（PoC 利用脚本收集）
