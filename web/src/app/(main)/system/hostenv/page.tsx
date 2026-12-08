@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api } from "@/lib/api";
 import { usePollInterval } from "@/hooks/use-polling";
 import type { HostenvStatus, HostTool, InstallJob, ProxyCheckResult } from "@/lib/types";
+import { firstNonEmpty } from "@/lib/utils";
 
 const TERMINAL_STATES = new Set(["done", "failed", "cancelled"]);
 
@@ -162,7 +163,7 @@ export default function HostEnvPage() {
       const r = await api.hostenvProxyCheck(proxyInput.trim());
       setProxyCheck(r);
       if (r.ok) toast.success(`代理可用${r.exit_ip ? `（出口 ${r.exit_ip}）` : ""}`);
-      else toast.error(`代理不可用：${r.error || r.hint || "未知原因"}`);
+      else toast.error(`代理不可用：${firstNonEmpty(r.error, r.hint, "未知原因")}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "测试失败");
     } finally {
@@ -331,7 +332,7 @@ export default function HostEnvPage() {
                     {proxyCheck && (
                       <Badge
                         variant={proxyCheck.ok ? "default" : "destructive"}
-                        title={proxyCheck.hint || proxyCheck.error || ""}
+                        title={firstNonEmpty(proxyCheck.hint, proxyCheck.error)}
                       >
                         {proxyCheck.ok
                           ? `可用${proxyCheck.latency_ms ? ` · ${proxyCheck.latency_ms}ms` : ""}`
@@ -378,7 +379,7 @@ export default function HostEnvPage() {
                 </div>
                 {proxyCheck && !proxyCheck.ok && (
                   <p className="text-destructive text-xs">
-                    {proxyCheck.error || "代理不可用"}
+                    {firstNonEmpty(proxyCheck.error, "代理不可用")}
                     {proxyCheck.hint ? ` — ${proxyCheck.hint}` : ""}
                   </p>
                 )}

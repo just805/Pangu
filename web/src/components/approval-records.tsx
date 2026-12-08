@@ -35,7 +35,7 @@ import type {
   InterceptPending,
   InterceptReviewInput,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, firstNonEmpty } from "@/lib/utils";
 
 function fmtTime(value?: string) {
   if (!value) return "—";
@@ -502,9 +502,9 @@ export function ApprovalDetail({
                 </Alert>
               ) : null}
               <dl className="grid gap-2 text-muted-foreground text-xs [overflow-wrap:anywhere]">
-                <div>工具调用 ID：{audit.tool_use_id || "未记录"}</div>
+                <div>工具调用 ID：{firstNonEmpty(audit.tool_use_id, "未记录")}</div>
                 <div>参数摘要 SHA-256：{audit.input_digest}</div>
-                <div>审查配置指纹 SHA-256：{audit.config_digest || "未记录"}</div>
+                <div>审查配置指纹 SHA-256：{firstNonEmpty(audit.config_digest, "未记录")}</div>
                 {audit.model_input_digest ? <div>模型审查输入 SHA-256：{audit.model_input_digest}</div> : null}
                 {audit.execution_ended_at ? <div>结果记录时间：{fmtTime(audit.execution_ended_at)}</div> : null}
               </dl>

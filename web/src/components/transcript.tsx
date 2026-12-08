@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { fmtBytes } from "@/lib/format";
+import { firstNonEmpty } from "@/lib/utils";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -257,7 +258,7 @@ function InterceptCard({
     ? JSON.stringify(detail.input).slice(0, 200)
     : null;
 
-  const row = pending ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" } : null;
+  const row = pending ? { ...pending, status: decided ? decided : pending.status, conv_title: "", conv_agent_key: "", rule_name: "" } : null;
 
   return (
     <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/15">
@@ -371,7 +372,7 @@ function ToolBlock({
   // effect below re-fetches — so the output shows up instead of being cached out.
   const loadedKey = React.useRef<string | null>(null);
   const { use, result } = group;
-  const toolName = use?.tool || result?.tool || "工具";
+  const toolName = firstNonEmpty(use?.tool, result?.tool, "工具");
   const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
@@ -557,9 +558,9 @@ function highlightJSONLine(line: string): React.ReactNode {
   const re = /("(?:\\.|[^"\\])*")(\s*:)?|(\b(?:true|false|null)\b)|(-?\d+(?:\.\d+)?)/g;
   const out: React.ReactNode[] = [];
   let last = 0;
-  let m: RegExpExecArray | null;
+  let m: RegExpExecArray | null = re.exec(line);
   let key = 0;
-  while ((m = re.exec(line)) !== null) {
+  while (m !== null) {
     if (m.index > last) out.push(line.slice(last, m.index));
     if (m[1] !== undefined) {
       out.push(
@@ -588,6 +589,7 @@ function highlightJSONLine(line: string): React.ReactNode {
       );
     }
     last = re.lastIndex;
+    m = re.exec(line);
   }
   if (last < line.length) out.push(line.slice(last));
   return out;

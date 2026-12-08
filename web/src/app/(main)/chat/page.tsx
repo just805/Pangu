@@ -60,7 +60,7 @@ import { fmtBytes, fmtTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, firstNonEmpty } from "@/lib/utils";
 
 // fmtDuration renders an elapsed milliseconds span compactly (90s → 1m30s).
 function _fmtDuration(ms: number): string {
@@ -106,7 +106,7 @@ function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Age
     if (!group) {
       group = {
         key: conversation.agent_key,
-        name: agentByKey.get(conversation.agent_key)?.name || conversation.agent_key,
+        name: firstNonEmpty(agentByKey.get(conversation.agent_key)?.name, conversation.agent_key),
         conversations: [],
         runningCount: 0,
       };

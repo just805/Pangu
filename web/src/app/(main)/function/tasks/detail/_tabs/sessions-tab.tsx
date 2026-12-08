@@ -74,7 +74,7 @@ import type {
   TaskNode,
   TokenTotal,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, firstNonEmpty } from "@/lib/utils";
 
 // resolutionLabel names the LLM a session runs on. The badge shows this alone and
 // keeps the model id in its tooltip. Env-backed configs can arrive without a name,
@@ -1193,7 +1193,7 @@ export function SessionsTab({ taskId, onJumpCoverage }: { taskId: string; onJump
     const last = items[items.length - 1];
     if (last && (last.kind === "result" || (last.kind === "text" && last.is_error))) return null;
     return seg;
-  }, [sending, mainChatRunning, mainSegs, store, currentSeg]);
+  }, [sending, mainChatRunning, mainSegs, store, currentSeg, taskId]);
 
   // Every main-agent segment is an independent, interactive session (like the top-level
   // chat conversations) — you can talk in any of them, newest-first.
@@ -1263,7 +1263,7 @@ export function SessionsTab({ taskId, onJumpCoverage }: { taskId: string; onJump
   const mainBusy = isMain && (sending || (!activeSettled && (mainChatRunning ?? recentLive(activeKey))));
   // 折叠态（手机端）标题栏要替代整张列表：显示当前会话名 + 其它会话的未读合计，
   // 否则收起后既不知道自己在看哪个会话，也看不到别处有新消息。
-  const activeDisplayTitle = (active.role === "worker" ? sessionMeta.get(active.id)?.title : "") || active.title;
+  const activeDisplayTitle = firstNonEmpty(active.role === "worker" ? sessionMeta.get(active.id)?.title : "", active.title);
   const hiddenUnread = React.useMemo(
     () => Object.entries(store).reduce((sum, [key, s]) => (key === activeKey ? sum : sum + s.unread), 0),
     [store, activeKey],
@@ -1859,7 +1859,7 @@ export function SessionsTab({ taskId, onJumpCoverage }: { taskId: string; onJump
                   <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
                     {activeResolution.available
                       ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
-                      : activeResolution.reason || "没有可用的 LLM 配置"}
+                      : firstNonEmpty(activeResolution.reason, "没有可用的 LLM 配置")}
                   </TooltipContent>
                 </Tooltip>
               )}

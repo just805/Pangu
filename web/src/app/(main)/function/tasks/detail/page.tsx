@@ -39,6 +39,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api } from "@/lib/api";
 import { usePollInterval } from "@/hooks/use-polling";
 import type { LLMProfile, Task } from "@/lib/types";
+import { firstNonEmpty } from "@/lib/utils";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { AttackChainTab } from "./_tabs/attack-chain-tab";
@@ -404,8 +405,8 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={task.name || task.description}>
-            {task.name || task.description}
+          <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={firstNonEmpty(task.name, task.description)}>
+            {firstNonEmpty(task.name, task.description)}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
             {task.id}
