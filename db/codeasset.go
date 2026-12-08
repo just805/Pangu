@@ -23,18 +23,21 @@ import (
 
 // CodeAsset 是一个仓库或源码包。
 type CodeAsset struct {
-	ID            int64     `json:"id"`
-	CompanyID     *int64    `json:"company_id,omitempty"`
-	TaskID        int64     `json:"task_id"`
-	Name          string    `json:"name"`
-	Kind          string    `json:"kind"` // repo | archive
-	Location      string    `json:"location"`
-	DefaultBranch string    `json:"default_branch,omitempty"`
-	Language      string    `json:"language,omitempty"`
-	FileCount     int       `json:"file_count"`
-	LOC           int       `json:"loc"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            int64  `json:"id"`
+	CompanyID     *int64 `json:"company_id,omitempty"`
+	TaskID        int64  `json:"task_id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"` // repo | archive
+	Location      string `json:"location"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	Language      string `json:"language,omitempty"`
+	// LastScanCommit 是最近一次成功入库扫描对应的 commit（P3 增量基线）。
+	// 空 = 尚无基线；code_scan_plan 在未显式给 base 时用它做增量起点。
+	LastScanCommit string    `json:"last_scan_commit,omitempty"`
+	FileCount      int       `json:"file_count"`
+	LOC            int       `json:"loc"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // CodeScanResult 是一条归一后的静态扫描结果。三种扫描器的差异由 Scanner 字段区分，
@@ -111,6 +114,18 @@ func (s *CodeAssetStore) GetCodeAsset(ctx context.Context, id int64) (*CodeAsset
 	return rows[0], nil
 }
 
+// SetLastScanCommit 记录最近一次成功入库扫描对应的 commit（增量基线）。
+// commit 为空时清除基线。
+func (s *CodeAssetStore) SetLastScanCommit(ctx context.Context, assetID int64, commit string) error {
+	if assetID <= 0 {
+		return fmt.Errorf("code_asset_id 无效")
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE code_assets SET last_scan_commit=$2, updated_at=now() WHERE id=$1`,
+		assetID, strings.TrimSpace(commit))
+	return err
+}
+
 // ListCodeAssets 列出代码资产；companyID > 0 时只看该企业。
 func (s *CodeAssetStore) ListCodeAssets(ctx context.Context, companyID int64, limit int) ([]*CodeAsset, error) {
 	if limit <= 0 || limit > 200 {
@@ -137,7 +152,7 @@ func (s *CodeAssetStore) listUnattributedCodeAssets(ctx context.Context, limit i
 func (s *CodeAssetStore) queryCodeAssets(ctx context.Context, tail string, args ...any) ([]*CodeAsset, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, company_id, task_id, name, kind, location, default_branch, language,
-       file_count, loc, created_at, updated_at
+       last_scan_commit, file_count, loc, created_at, updated_at
 FROM code_assets `+tail, args...)
 	if err != nil {
 		return nil, err
@@ -147,7 +162,7 @@ FROM code_assets `+tail, args...)
 	for rows.Next() {
 		var a CodeAsset
 		if err := rows.Scan(&a.ID, &a.CompanyID, &a.TaskID, &a.Name, &a.Kind, &a.Location,
-			&a.DefaultBranch, &a.Language, &a.FileCount, &a.LOC, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			&a.DefaultBranch, &a.Language, &a.LastScanCommit, &a.FileCount, &a.LOC, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &a)
@@ -345,12 +360,12 @@ func toIntMap(v any) map[string]int {
 
 // CodeContext 是「运行时资产 → 源码」反查的结果。
 type CodeContext struct {
-	Query       string           `json:"query"`
-	Keyword     string           `json:"keyword,omitempty"`      // 用来搜 sink 的关键词
-	Companies   []int64          `json:"companies,omitempty"`    // 命中的企业
-	Assets      []*CodeAsset     `json:"code_assets"`            // 可查的代码资产
-	Sinks       []CodeScanResult `json:"sinks"`                  // 关键词命中的扫描结果
-	Note        string           `json:"note"`
+	Query     string           `json:"query"`
+	Keyword   string           `json:"keyword,omitempty"`   // 用来搜 sink 的关键词
+	Companies []int64          `json:"companies,omitempty"` // 命中的企业
+	Assets    []*CodeAsset     `json:"code_assets"`         // 可查的代码资产
+	Sinks     []CodeScanResult `json:"sinks"`               // 关键词命中的扫描结果
+	Note      string           `json:"note"`
 }
 
 // CodeContextFor 按运行时资产（URL 或域名）反查可用的代码资产与相关 sink。
@@ -427,8 +442,9 @@ ORDER BY id LIMIT 1`, host, host+"%").Scan(&companyID)
 // splitHostAndKeyword 从 URL 或域名里取主机与「路径末端关键词」。
 //
 // 关键词取路径最后一个有意义的分段（去掉纯数字/id 形态），因为接口名通常在那一段：
-//   https://x.com/api/order/create?id=1 → host=x.com, keyword=create
-//   x.com                                → host=x.com, keyword=""
+//
+//	https://x.com/api/order/create?id=1 → host=x.com, keyword=create
+//	x.com                                → host=x.com, keyword=""
 func splitHostAndKeyword(raw string) (host, keyword string) {
 	s := raw
 	if i := strings.Index(s, "://"); i >= 0 {

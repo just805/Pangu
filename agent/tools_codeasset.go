@@ -19,7 +19,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -38,6 +40,10 @@ const (
 	codeScanMaxRows = 2000
 	// codeSnippetCap 是单条代码片段的字符上限。
 	codeSnippetCap = 500
+	// codeDiffMaxFiles 是增量扫描单次最多处理的变更文件数（超出截断并提示）。
+	codeDiffMaxFiles = 1000
+	// codeSemgrepFileCap 是 semgrep 命令里最多列举的文件数；超长命令回退全量扫描。
+	codeSemgrepFileCap = 200
 )
 
 // ── 指纹与折叠 ──────────────────────────────────────────────
@@ -226,9 +232,9 @@ func parseTrivyResults(raw []byte) ([]db.CodeScanResult, error) {
 		for _, v := range res.Vulnerabilities {
 			row := db.CodeScanResult{
 				Scanner: "trivy", RuleID: v.VulnerabilityID,
-				Severity: normalizeScanSeverity(v.Severity),
-				FilePath: res.Target,
-				Snippet:  clipSnippet(v.Title),
+				Severity:    normalizeScanSeverity(v.Severity),
+				FilePath:    res.Target,
+				Snippet:     clipSnippet(v.Title),
 				PackageName: v.PkgName, PackageVersion: v.InstalledVersion,
 				PackageEcosystem: eco,
 			}
@@ -364,10 +370,10 @@ func (t *ToolSet) codeAssetRegister() actool.CoreTool {
 			"**只在授权范围内登记**：登记的仓库必须属于本次任务授权的企业；拿不准就先问人。\n"+
 			"同一 (企业, 名称, 类型) 重复登记会更新而不是新建。",
 		obj(map[string]any{
-			"name":     str("仓库名或包名（唯一标识，如 order-service）"),
-			"kind":     str("repo（git 仓库）| archive（本地源码包），默认 repo"),
-			"location": str("git URL 或本地路径（扫描命令直接用它）"),
-			"language": str("主语言（可选，如 go / java / php）"),
+			"name":       str("仓库名或包名（唯一标识，如 order-service）"),
+			"kind":       str("repo（git 仓库）| archive（本地源码包），默认 repo"),
+			"location":   str("git URL 或本地路径（扫描命令直接用它）"),
+			"language":   str("主语言（可选，如 go / java / php）"),
 			"company_id": intp("归属企业 id（可选；不填则跟随本任务的企业归属）"),
 			"file_count": intp("文件数（可选）"),
 			"loc":        intp("代码行数（可选）"),
@@ -399,7 +405,7 @@ func (t *ToolSet) codeAssetRegister() actool.CoreTool {
 			}
 			return jsonResult(map[string]any{
 				"code_asset_id": id,
-				"note": "下一步用 code_scan_plan 生成扫描命令，跑完把 JSON 结果交给 code_scan_ingest 入库。",
+				"note":          "下一步用 code_scan_plan 生成扫描命令，跑完把 JSON 结果交给 code_scan_ingest 入库。",
 			})
 		})
 }
@@ -412,11 +418,17 @@ func (t *ToolSet) codeScanPlan() actool.CoreTool {
 		obj(map[string]any{
 			"code_asset_id": intp("代码资产 id（code_asset_register 返回的）"),
 			"scanners":      str("逗号分隔的扫描器：semgrep,gitleaks,trivy（默认三者都生成）"),
+			"base":          str("可选：增量扫描基线 commit/ref（如 main、v1.2.0、abc123）。填了就只扫 base..head 的变更文件；不填且已有扫描基线时自动从基线增量"),
+			"head":          str("可选：增量扫描终止 ref，默认 HEAD"),
+			"full":          map[string]any{"type": "boolean", "description": "true=忽略已有基线，强制全量扫描"},
 		}, "code_asset_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				CodeAssetID int64  `json:"code_asset_id"`
 				Scanners    string `json:"scanners"`
+				Base        string `json:"base"`
+				Head        string `json:"head"`
+				Full        bool   `json:"full"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if a.CodeAssetID <= 0 {
@@ -441,6 +453,78 @@ func (t *ToolSet) codeScanPlan() actool.CoreTool {
 			if len(wanted) == 0 {
 				wanted = []string{"semgrep", "gitleaks", "trivy"}
 			}
+			// 增量扫描（P3）：base..head 的变更文件，semgrep 只扫这些文件、
+			// gitleaks 用 git 区间；trivy 组件分析保持全量（依赖树耦合）。
+			// base 未显式给出时，自动回退到上次成功扫描的 commit（自上次扫描）。
+			base := strings.TrimSpace(a.Base)
+			baseSource := "explicit"
+			if a.Full {
+				base = ""
+				baseSource = "full"
+			} else if base == "" && strings.TrimSpace(asset.LastScanCommit) != "" {
+				base = strings.TrimSpace(asset.LastScanCommit)
+				baseSource = "last_scan_commit"
+			}
+			if base != "" {
+				head := strings.TrimSpace(a.Head)
+				if head == "" {
+					head = "HEAD"
+				}
+				if !validGitRef(base) || !validGitRef(head) {
+					return actool.Errorf("base/head 不是合法的 git ref（只允许字母数字与 . _ / ~ ^ -，且不能以 - 开头）"), nil
+				}
+				if st, err := os.Stat(target); err != nil || !st.IsDir() {
+					return actool.Errorf(fmt.Sprintf("增量扫描需要本地 git 仓库目录：location=%q 不是可访问目录（远程 URL 请先 clone 到本地再登记）", target)), nil
+				}
+				files, err := gitDiffFiles(ctx, target, base, head)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if len(files) == 0 {
+					return jsonResult(map[string]any{
+						"code_asset_id": asset.ID, "name": asset.Name, "target": target,
+						"incremental": true, "base": base, "head": head, "changed_files": 0,
+						"note": "区间内没有需要扫描的变更文件（新增/修改/重命名），无需增量扫描。",
+					})
+				}
+				cmds := map[string]string{}
+				notes := []string{}
+				semgrepScoped := len(files) <= codeSemgrepFileCap
+				if !semgrepScoped {
+					notes = append(notes, fmt.Sprintf("变更文件 %d 个超过单命令上限 %d，semgrep 回退全量。", len(files), codeSemgrepFileCap))
+				}
+				for _, sc := range wanted {
+					out := filepath.Join(workDir, "code_scan_"+sc+".json")
+					switch sc {
+					case "semgrep":
+						if semgrepScoped {
+							args := make([]string, 0, len(files))
+							for _, f := range files {
+								args = append(args, quoteShell(filepath.Join(target, f)))
+							}
+							cmds[sc] = fmt.Sprintf("semgrep --config auto --json --quiet --output %s %s",
+								quoteShell(out), strings.Join(args, " "))
+						} else {
+							cmds[sc] = fmt.Sprintf("semgrep --config auto --json --quiet --output %s %s", quoteShell(out), quoteShell(target))
+						}
+					case "gitleaks":
+						cmds[sc] = fmt.Sprintf("gitleaks detect --no-banner --source %s --log-opts %s --report-format json --report-path %s",
+							quoteShell(target), quoteShell(base+".."+head), quoteShell(out))
+					case "trivy":
+						cmds[sc] = fmt.Sprintf("trivy fs --quiet --format json --output %s %s", quoteShell(out), quoteShell(target))
+						notes = append(notes, "trivy 组件分析仍全量（依赖树与锁文件耦合）；如需增量，可只扫变更的锁文件。")
+					default:
+						cmds[sc] = ""
+					}
+				}
+				return jsonResult(map[string]any{
+					"code_asset_id": asset.ID, "name": asset.Name, "target": target,
+					"incremental": true, "base": base, "head": head, "base_source": baseSource,
+					"changed_files": files, "changed_count": len(files),
+					"commands": cmds, "notes": notes,
+					"note": "增量扫描：semgrep 只扫变更文件，gitleaks 用 git 区间；跑完照常用 code_scan_ingest 入库（按指纹去重，不会重复堆行）。",
+				})
+			}
 			cmds := map[string]string{}
 			for _, sc := range wanted {
 				out := filepath.Join(workDir, "code_scan_"+sc+".json")
@@ -459,6 +543,7 @@ func (t *ToolSet) codeScanPlan() actool.CoreTool {
 				"code_asset_id": asset.ID,
 				"name":          asset.Name,
 				"target":        target,
+				"base_source":   baseSource,
 				"commands":      cmds,
 				"note": "用 Bash 逐个执行；每条命令把 JSON 写到工作目录。跑完用 code_scan_ingest 传 file_path 入库。" +
 					"工具缺失时「宿主环境」页可一键安装。",
@@ -476,6 +561,7 @@ func (t *ToolSet) codeScanIngest() actool.CoreTool {
 			"scanner":       str("semgrep | gitleaks | trivy"),
 			"file_path":     str("扫描器输出的 JSON 文件路径（工作目录下）"),
 			"node_id":       intp("可选：把本次入库的代码资产锚定到该探索图节点（通常是当前意图的产物）"),
+			"commit":        str("可选：本次扫描对应的 commit（默认取仓库 HEAD）。入库成功后写入增量基线"),
 		}, "code_asset_id", "scanner", "file_path"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -483,6 +569,7 @@ func (t *ToolSet) codeScanIngest() actool.CoreTool {
 				Scanner     string `json:"scanner"`
 				FilePath    string `json:"file_path"`
 				NodeID      int64  `json:"node_id"`
+				Commit      string `json:"commit"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -507,6 +594,24 @@ func (t *ToolSet) codeScanIngest() actool.CoreTool {
 			if a.NodeID > 0 {
 				_ = t.ts.CodeAssets().AnchorCodeAsset(ctx, a.CodeAssetID, t.ts.ID(), a.NodeID)
 			}
+			// 记录扫描基线（P3 增量）：显式 commit 优先，否则取本地仓库 HEAD。
+			baseline := ""
+			if asset, err := t.ts.CodeAssets().GetCodeAsset(ctx, a.CodeAssetID); err == nil &&
+				asset != nil && asset.Kind == "repo" {
+				commit := strings.TrimSpace(a.Commit)
+				if commit == "" {
+					if st, err := os.Stat(asset.Location); err == nil && st.IsDir() {
+						if h, err := gitHead(ctx, asset.Location); err == nil {
+							commit = h
+						}
+					}
+				}
+				if commit != "" && validGitRef(commit) {
+					if err := t.ts.CodeAssets().SetLastScanCommit(ctx, a.CodeAssetID, commit); err == nil {
+						baseline = commit
+					}
+				}
+			}
 			summary, _ := t.ts.CodeAssets().CodeScanSummary(ctx, a.CodeAssetID)
 			out := map[string]any{
 				"scanner":       scanner,
@@ -519,6 +624,10 @@ func (t *ToolSet) codeScanIngest() actool.CoreTool {
 			}
 			if dropped > 0 {
 				out["collapse_hint"] = fmt.Sprintf("规则重复的低危项折叠了 %d 条（每规则最多留 3 条样本），critical/high 全量保留。", dropped)
+			}
+			if baseline != "" {
+				out["baseline_commit"] = baseline
+				out["baseline_hint"] = "已记录扫描基线；下次 code_scan_plan 不传 base 时会自动从这里做增量。"
 			}
 			// 成分分析落地后立刻对一次情报库：trivy 给出了「组件 + 版本」，
 			// 这正是公开 CVE 能直接回答的问题，不必等下一轮再让模型手工查。
@@ -576,6 +685,63 @@ func (t *ToolSet) codeAssetContext() actool.CoreTool {
 			}
 			return jsonResult(cc)
 		})
+}
+
+// ── 增量扫描：git diff 变更文件（P3）──────────────────────────
+
+// gitRefRe 只允许安全的 ref 字符，且不能以 - 开头（防选项注入）。
+var gitRefRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._/~^-]{0,200}$`)
+
+func validGitRef(s string) bool { return gitRefRe.MatchString(s) }
+
+// gitDiffFiles 返回 base..head 之间新增/修改/改名/复制的文件（删排除）。
+// 只读、不联网；要求 repo 是本地 git 克隆。
+func gitDiffFiles(ctx context.Context, repo, base, head string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", repo,
+		"diff", "--name-only", "--diff-filter=ACMR", base+".."+head)
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return nil, fmt.Errorf("git diff 失败：%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return nil, fmt.Errorf("执行 git 失败（需本地 git 克隆）：%w", err)
+	}
+	return parseGitDiffNameOnly(out, codeDiffMaxFiles), nil
+}
+
+// gitHead 返回本地仓库当前 HEAD 的 commit（用于扫描基线）。只读、不联网。
+func gitHead(ctx context.Context, repo string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "HEAD")
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return "", fmt.Errorf("git rev-parse 失败：%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", err
+	}
+	h := strings.TrimSpace(string(out))
+	if !validGitRef(h) {
+		return "", fmt.Errorf("git 返回了非法的 commit：%q", h)
+	}
+	return h, nil
+}
+
+// parseGitDiffNameOnly 解析 `git diff --name-only` 输出：去空行、去重、按上限截断。
+func parseGitDiffNameOnly(out []byte, max int) []string {
+	res := []string{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		res = append(res, p)
+		if max > 0 && len(res) >= max {
+			break
+		}
+	}
+	return res
 }
 
 // taskCompanyID 取本任务的企业归属（用于代码资产归属）。查不到返回 0。

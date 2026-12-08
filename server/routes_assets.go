@@ -17,6 +17,10 @@ func (s *Server) registerAssetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/assets/snapshots", s.listAssetSnapshots)
 	mux.HandleFunc("GET /api/assets/snapshots/{id}/diff", s.assetSnapshotDiff)
 
+	// 代码资产（M-02）：只读浏览 + 扫描分布 + 增量基线；写操作只走 Agent 工具。
+	mux.HandleFunc("GET /api/code-assets", s.listCodeAssets)
+	mux.HandleFunc("GET /api/code-assets/{id}", s.getCodeAssetDetail)
+
 	// company system
 	mux.HandleFunc("GET /api/companies", s.listCompanies)
 	mux.HandleFunc("POST /api/companies", s.createCompany)
@@ -55,6 +59,8 @@ func (s *Server) registerAssetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats)            // 全局 llm_usage 聚合（仪表盘新版视图）
 	mux.HandleFunc("GET /api/tokens/cost", s.pgUsageCost)              // 成本估算（内置参考价，?task= 看单任务）
 	mux.HandleFunc("POST /api/tasks/{id}/auth-check", s.taskAuthCheck) // 登录凭据自检（真实发一次登录请求）
+	// 证据复核（C5）：手动重放已绑定流量，比对目标当前响应；默认关闭。
+	mux.HandleFunc("POST /api/tasks/{id}/evidence/verify", s.verifyTaskEvidence)
 	// 证据附件（v0.5.0）：列表 / 单文件下载 / 证据包 zip。
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.listTaskArtifacts)
 	mux.HandleFunc("PATCH /api/tasks/{id}/artifacts/{aid}", s.patchTaskArtifact)    // 改归属（任务级 ↔ 漏洞）

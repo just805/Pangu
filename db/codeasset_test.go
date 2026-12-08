@@ -50,6 +50,55 @@ func newCodeAssetFixture(t *testing.T, d *DB, name string) *CodeAssetStore {
 	return s
 }
 
+// 增量基线：SetLastScanCommit 写入后可读回；重复登记不得覆盖基线；空值可清除。
+func TestCodeAssetLastScanCommitBaseline(t *testing.T) {
+	d := newCodeAssetTestDB(t)
+	ctx := context.Background()
+	name := fmt.Sprintf("baseline-%d", time.Now().UnixNano())
+	s := newCodeAssetFixture(t, d, name)
+
+	list, err := s.ListCodeAssets(ctx, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	for _, a := range list {
+		if a.Name == name {
+			id = a.ID
+			if a.LastScanCommit != "" {
+				t.Fatalf("新登记资产基线应为空，实际 %q", a.LastScanCommit)
+			}
+		}
+	}
+	if id <= 0 {
+		t.Fatalf("未找到刚登记的资产 %q", name)
+	}
+
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	if err := s.SetLastScanCommit(ctx, id, commit); err != nil {
+		t.Fatalf("写基线: %v", err)
+	}
+	if got, _ := s.GetCodeAsset(ctx, id); got == nil || got.LastScanCommit != commit {
+		t.Fatalf("读回基线不符: %+v", got)
+	}
+
+	// 重复登记不该清掉/覆盖基线。
+	if _, err := s.UpsertCodeAsset(ctx, CodeAsset{Name: name, Kind: "repo", Language: "rust"}); err != nil {
+		t.Fatalf("重复登记: %v", err)
+	}
+	if got, _ := s.GetCodeAsset(ctx, id); got == nil || got.LastScanCommit != commit {
+		t.Fatalf("重复登记覆盖了基线: %+v", got)
+	}
+
+	// 空值清除基线。
+	if err := s.SetLastScanCommit(ctx, id, ""); err != nil {
+		t.Fatalf("清基线: %v", err)
+	}
+	if got, _ := s.GetCodeAsset(ctx, id); got == nil || got.LastScanCommit != "" {
+		t.Fatalf("基线应被清除: %+v", got)
+	}
+}
+
 func TestCodeAssetUpsertIsIdempotent(t *testing.T) {
 	d := newCodeAssetTestDB(t)
 	ctx := context.Background()
