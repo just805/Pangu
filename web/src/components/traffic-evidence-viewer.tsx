@@ -2,11 +2,9 @@
 
 import * as React from "react";
 
-import { toast } from "sonner";
-
 import { HttpCodeBlock } from "@/components/http-code-block";
+import { RawTrafficSide } from "@/components/finding-raw-traffic";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -26,7 +24,6 @@ export function TrafficEvidenceViewer({
 }) {
   const [detail, setDetail] = React.useState<FindingTrafficDetail | null>(null);
   const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
   React.useEffect(() => {
     if (!bindingId) return;
     let active = true;
@@ -44,23 +41,6 @@ export function TrafficEvidenceViewer({
       active = false;
     };
   }, [findingId, bindingId, contextTask]);
-
-  async function more(side: "request" | "response") {
-    if (!detail || !bindingId) return;
-    setBusy(true);
-    try {
-      const next = await api.findingTrafficBody(findingId, bindingId, side, detail[side].next_offset, contextTask);
-      setDetail((current) =>
-        current?.binding.id === bindingId
-          ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
-          : current,
-      );
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <Dialog
@@ -88,30 +68,14 @@ export function TrafficEvidenceViewer({
             </TabsList>
             {(["request", "response"] as const).map((side) => (
               <TabsContent key={side} value={side}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-muted-foreground text-xs">
-                    正文 {detail[side].total.toLocaleString()} 字节{detail[side].truncated ? " · 当前为预览" : ""}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      void api
-                        .downloadFindingTrafficBody(findingId, detail.binding.id, side, contextTask)
-                        .catch((e: Error) => toast.error(e.message))
-                    }
-                  >
-                    下载完整{side === "request" ? "请求" : "响应"}正文
-                  </Button>
-                </div>
-                <HttpCodeBlock
-                  raw={`${(side === "request" ? detail.binding.snapshot.req_head : detail.binding.snapshot.resp_head)?.trimEnd() ?? ""}\n\n${detail[side].content}`}
+                <RawTrafficSide
+                  findingId={findingId}
+                  bindingId={detail.binding.id}
+                  side={side}
+                  head={side === "request" ? detail.binding.snapshot.req_head : detail.binding.snapshot.resp_head}
+                  preview={detail[side]}
+                  contextTask={contextTask}
                 />
-                {detail[side].truncated && !detail[side].binary ? (
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => void more(side)}>
-                    加载更多正文
-                  </Button>
-                ) : null}
               </TabsContent>
             ))}
           </Tabs>

@@ -11,6 +11,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { EvidenceView, evidenceOneLine, normalizeEvidenceText } from "@/components/evidence-view";
+import { FindingRawTrafficPanel } from "@/components/finding-raw-traffic";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
@@ -259,6 +260,10 @@ function FindingDetailInner() {
                   ) : (
                     <p className="text-muted-foreground text-sm">（无证据）</p>
                   )}
+                  {/* Burp 式原始报文：直接内联，免开弹窗、免手动分页（v0.1.48）。 */}
+                  <div className="mt-4">
+                    <FindingRawTrafficPanel findingId={id} contextTask={contextTaskId || undefined} />
+                  </div>
                 </CardContent>
               </Card>
               {/* 证据下方：详细报告(Markdown 渲染) */}

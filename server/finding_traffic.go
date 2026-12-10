@@ -238,12 +238,18 @@ type evidencePreview struct {
 	Binary     bool   `json:"binary"`
 }
 
+// evidencePreviewMaxChunk 是单次正文分页读取的上限。详情接口仍默认 8KB 预览，
+// 但前端「Burp 原始报文」需要一次多取以减少往返（文本正文通常几十 KB）。
+const evidencePreviewMaxChunk = 2 << 20
+
 func readEvidencePreview(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string, offset, length int64) (out evidencePreview, err error) {
 	if offset < 0 || length < 0 {
 		return out, errors.New("offset / length 不能为负数")
 	}
-	if length == 0 || length > 8192 {
+	if length == 0 {
 		length = 8192
+	} else if length > evidencePreviewMaxChunk {
+		length = evidencePreviewMaxChunk
 	}
 	f, total, err := store.OpenBody(snapshot, side)
 	if err != nil {

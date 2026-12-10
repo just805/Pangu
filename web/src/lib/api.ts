@@ -882,9 +882,10 @@ export const api = {
     side: "request" | "response",
     offset: number,
     contextTask?: string,
+    length?: number,
   ) =>
     get<EvidenceBodyPreview>(
-      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=${offset}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&offset=${offset}${length ? `&length=${length}` : ""}${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
   downloadFindingTrafficBody: async (
     id: string,
